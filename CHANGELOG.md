@@ -5,6 +5,18 @@ Changes a service built on neokit could notice. Releases are minor tags only
 
 ## Unreleased
 
+## v0.23.0 — 2026-12-04
+
+### Changed
+
+- **`cache`: a value is served stale for one more TTL, no longer.** `GetOrFetch`
+  and `Fetch` answered with an expired value however old it was, so a key nobody
+  had read for hours gave its first reader the value from hours ago. A value
+  expired for one more TTL or longer is now fetched again before it is served,
+  and the readers waiting share that fetch. If it fails, the last good value is
+  served as before (`Status.Failed`) and retried in the background. A key read
+  less often than every two TTLs now waits on its source at each read.
+
 ## v0.22.0 — 2026-11-26
 
 ### Changed

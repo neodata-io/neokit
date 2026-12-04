@@ -53,10 +53,11 @@ type entry struct {
 	expires time.Time
 	loaded  bool
 
-	// flight is the *synchronous* cold fetch in progress, if any. Concurrent
-	// callers for a key that has no value yet wait on it and share its outcome
-	// rather than stampeding the upstream. Revalidation of an already-loaded key
-	// doesn't use it — that path is gated by `refreshing` instead.
+	// flight is the *synchronous* fetch in progress, if any. Concurrent callers
+	// for a key that has no servable value — none yet, or one past its stale
+	// window — wait on it and share its outcome rather than stampeding the
+	// upstream. Revalidation of a value still inside its window doesn't use it —
+	// that path is gated by `refreshing` instead.
 	flight *flight
 
 	// refreshing is true while a background revalidation is in flight, so a burst of
@@ -132,7 +133,7 @@ type Status struct {
 // It exists so the lock is released by a defer on every path — including the
 // type-assertion failure — which is what makes ErrTypeMismatch survivable.
 // Nothing here can block: the fetch happens in the caller, after this returns.
-func load[T any](e *entry, key string) (v T, st Status, hit, spawn bool, err error) {
+func load[T any](e *entry, key string, ttl time.Duration) (v T, st Status, hit, spawn bool, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -147,6 +148,10 @@ func load[T any](e *entry, key string) (v T, st Status, hit, spawn bool, err err
 	if time.Now().Before(e.expires) {
 		return got, st, true, false, nil // fresh
 	}
+	if e.overdue(ttl) {
+		var zero T
+		return zero, Status{}, false, false, nil // too old to serve: the caller refetches
+	}
 	// Stale. Claim the refresh under this same lock so a burst of readers
 	// produces exactly one revalidation.
 	if !e.refreshing {
@@ -154,6 +159,16 @@ func load[T any](e *entry, key string) (v T, st Status, hit, spawn bool, err err
 		return got, st, true, true, nil
 	}
 	return got, st, true, false, nil
+}
+
+// overdue reports that a loaded value is past its stale window — expired for one
+// more TTL or longer — and so must be refetched before it is served: a key nobody
+// read for hours would otherwise answer its first reader with the value from
+// hours ago. Two kinds of value are never overdue. One kept alive through an
+// outage: its retries run behind the readers, or every one of them would wait
+// out a dead upstream. And one a refresh is already fetching. e.mu must be held.
+func (e *entry) overdue(ttl time.Duration) bool {
+	return e.loaded && !e.failed && !e.refreshing && !time.Now().Before(e.expires.Add(ttl))
 }
 
 func (c *Cache) entryFor(key string) *entry {
@@ -213,14 +228,23 @@ func (c *Cache) Invalidate(key string) {
 
 // GetOrFetch returns the cached value for key, refreshing it through fn as needed.
 //
-// There are three cases, and only one of them makes the caller wait:
+// There are four cases, and two of them make the caller wait:
 //
 //   - Fresh — returned immediately.
-//   - Stale — the previous value is returned immediately and a single background
-//     revalidation is started. Nobody waits on a TTL boundary, so a slow upstream
-//     never periodically stalls every viewer at once.
+//   - Stale — expired for less than one more ttl. The previous value is returned
+//     immediately and a single background revalidation is started. Nobody waits
+//     on a TTL boundary, so a slow upstream never periodically stalls every
+//     viewer at once.
+//   - Overdue — expired for one more ttl or longer, so nobody has read the key
+//     for a while. fn runs synchronously, as for a cold key: the first reader
+//     after a quiet night is not answered with last night's value. If that fetch
+//     fails, the last good value is served after all, and stays served while
+//     retries run in the background, so an outage costs one wait, not one per read.
 //   - Cold (never loaded, or just invalidated) — fn runs synchronously, once, with
 //     concurrent callers queueing and sharing the result.
+//
+// A value is therefore at most two ttls old when served, unless its upstream is
+// failing — which [Fetch] reports.
 //
 // fn receives a context owned by the cache, NOT the caller's. That is load-bearing
 // twice over: a background revalidation outlives the request that triggered it, so
@@ -269,7 +293,7 @@ func fetch[T any](c *Cache, key string, ttl time.Duration, fn func(context.Conte
 	var zero T
 
 	for {
-		v, st, hit, spawn, err := load[T](e, key)
+		v, st, hit, spawn, err := load[T](e, key, ttl)
 		if err != nil {
 			return zero, Status{}, err
 		}
@@ -291,8 +315,8 @@ func fetch[T any](c *Cache, key string, ttl time.Duration, fn func(context.Conte
 				return v, Status{}, err
 			}
 		}
-		// Cold. Run the fetch, or wait on the caller already running it.
-		f, led := e.join()
+		// Cold or overdue. Run the fetch, or wait on the caller already running it.
+		f, led := e.join(ttl)
 		if f == nil {
 			continue // published since load looked
 		}
@@ -334,13 +358,13 @@ func remembered[T any](e *entry, key string, ttl time.Duration, fn func(context.
 	return got, e.coldErr, true
 }
 
-// join returns the cold fetch in flight, starting one if there is none; led
-// reports that the caller started it and must run it. A nil flight means the
-// key was loaded in the meantime.
-func (e *entry) join() (f *flight, led bool) {
+// join returns the synchronous fetch in flight, starting one if there is none;
+// led reports that the caller started it and must run it. A nil flight means a
+// servable value was published in the meantime.
+func (e *entry) join(ttl time.Duration) (f *flight, led bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.loaded {
+	if e.loaded && !e.overdue(ttl) {
 		return nil, false
 	}
 	if e.flight == nil {
@@ -350,8 +374,8 @@ func (e *entry) join() (f *flight, led bool) {
 	return e.flight, false
 }
 
-// lead runs the cold fetch for f and publishes its outcome to the entry and to
-// everyone waiting on f.
+// lead runs the synchronous fetch for f — of a cold key or an overdue one — and
+// publishes its outcome to the entry and to everyone waiting on f.
 func lead[T any](e *entry, f *flight, ttl time.Duration, fn func(context.Context) (T, error), backoff bool) (T, Status, error) {
 	// Deferred so that a panic in fn still releases the callers waiting on f.
 	defer func() {
@@ -368,13 +392,21 @@ func lead[T any](e *entry, f *flight, ttl time.Duration, fn func(context.Context
 	v, err := fn(ctx)
 	f.val, f.err, f.ok = v, err, true
 	if err != nil {
-		if backoff {
-			e.mu.Lock()
-			if e.gen == f.gen {
-				e.coldVal, e.coldErr = v, err
-				e.retryAt = time.Now().Add(retryBackoff)
-			}
-			e.mu.Unlock()
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		// The refetch of an overdue value failed. Keep the last good one alive, as
+		// a failed revalidation does, and say so through Status: from here its
+		// retries run behind the readers. Not after an Invalidate — that value
+		// predates the mutation.
+		if last, ok := e.val.(T); ok && e.loaded && e.gen == f.gen {
+			e.failed = true
+			e.expires = time.Now().Add(retryBackoff)
+			f.val, f.err, f.st = last, nil, Status{Failed: true, FetchedAt: e.fetchedAt}
+			return last, f.st, nil
+		}
+		if backoff && e.gen == f.gen {
+			e.coldVal, e.coldErr = v, err
+			e.retryAt = time.Now().Add(retryBackoff)
 		}
 		return v, Status{}, err
 	}
