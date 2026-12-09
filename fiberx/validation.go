@@ -19,7 +19,16 @@ func BindAndValidate(c fiber.Ctx, v *validator.Validate, req any) error {
 	if err := c.Bind().Body(req); err != nil {
 		return &APIError{Status: fiber.StatusBadRequest, Code: "invalid_body", Message: "invalid request body"}
 	}
-	if err := v.Struct(req); err != nil {
+	// The validator takes only a struct; a slice or array is checked element by
+	// element, and anything else (a map, a scalar) has no tags to check.
+	var err error
+	switch body := reflect.Indirect(reflect.ValueOf(req)); body.Kind() {
+	case reflect.Struct:
+		err = v.Struct(req)
+	case reflect.Slice, reflect.Array:
+		err = v.Var(body.Interface(), "dive")
+	}
+	if err != nil {
 		return validationError(err)
 	}
 	return nil
