@@ -70,6 +70,12 @@ layout neokit is meant for — domain, use cases, one store, one HTTP module, a
 composition root — and [`docs/architecture.md`](docs/architecture.md) explains
 what goes where and why. Copy the directory to start.
 
+Before writing infrastructure code in a service, check
+[`docs/using-neokit.md`](docs/using-neokit.md): the hand-rolled code each
+package replaces, and the rules a service keeps. It ships in the module, so a
+coding agent in your service reads the copy that matches your `go.mod`; point
+your service's `CLAUDE.md` or `AGENTS.md` at it.
+
 Even the version fills itself in — `go build` embeds the commit, so every log
 line says `okstables dev (a1b2c3d, dirty)` without a Makefile.
 

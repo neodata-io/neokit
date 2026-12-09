@@ -5,6 +5,15 @@ Changes a service built on neokit could notice. Releases are minor tags only
 
 ## Unreleased
 
+### Docs
+
+- **`docs/using-neokit.md`, for the service side.** A table from code a service
+  would hand-roll to the neokit call that replaces it, plus the rules and Fiber
+  traps a service keeps. It ships in the module; point a coding agent at it
+  with one line in your service's `CLAUDE.md` or `AGENTS.md`:
+  `` Before writing infrastructure code, read `$(go list -m -f '{{.Dir}}' github.com/neodata-io/neokit)/docs/using-neokit.md`. ``
+- Runnable examples for `safe.All`, `sqlitex` and the `fiberx` error envelope.
+
 ## v0.25.0 — 2026-12-09
 
 ### Security

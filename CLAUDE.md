@@ -40,6 +40,8 @@ done; say so plainly if one was not run.
 
 `docs/architecture.md` describes the service layout neokit is meant for;
 `examples/reference` is that layout as running code with tests per layer.
+`docs/using-neokit.md` is what an agent in a consuming service reads: the
+hand-rolled code each package replaces, and the rules that service keeps.
 
 ## Design rules
 
@@ -123,11 +125,30 @@ These hold everywhere; a change that breaks one is wrong even if tests pass.
 - Comments are one to three lines saying why, then stop. Much of the existing
   code has paragraph-long comments; do not match that style and do not add to
   it.
-- When behaviour changes, fix every comment, package doc, `README.md` and
-  `docs/architecture.md` line that described the old behaviour in the same
-  change. A confident comment that is no longer true is a bug.
+- When behaviour changes, fix every comment, package doc, `README.md`,
+  `docs/architecture.md` and `docs/using-neokit.md` line that described the old
+  behaviour in the same change. A confident comment that is no longer true is a
+  bug. `TestDocsNameOnlySymbolsThatExist` catches a renamed or removed name.
 - A behaviour change a consumer could notice gets a line under `Unreleased` in
   `CHANGELOG.md`.
+
+## The consumer guide
+
+`docs/using-neokit.md` is how agents in other services learn to use neokit
+instead of re-writing it. Keeping it current is part of every change, not a
+follow-up.
+
+- **Every exported name** is a row in the guide or a line in
+  `testdata/guide-exempt.txt`; `TestEveryExportedNameIsInTheGuideOrExempt`
+  fails until you choose. Row if a service would otherwise hand-roll it, with
+  the hand-rolled code in the left column; exempt if not. Add an `Example` with
+  `// Output:` when the call is not obvious from its signature.
+- **When the standard moves, the guide moves:** a bump of the `go` line, Fiber
+  or OpenTelemetry, a new modernizer from `go fix`, or a stdlib feature that
+  changes how a service should write something (`testing/synctest`,
+  `WaitGroup.Go`). Reread the guide's rules and tests sections in that change.
+- **A consumer hand-rolling something neokit offers** (NeoGate included) is a
+  missing or unclear row: fix the guide in the same session you notice it.
 
 ## Git and releases
 
