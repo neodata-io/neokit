@@ -17,9 +17,8 @@ import "errors"
 var (
 	// ErrNotFound is "there is no such record". It renders as 404 / "not_found".
 	//
-	// API clients built on httpc wrap it for an upstream 404 too, so such an
-	// error returned unmapped from a handler renders 404, not 502. Map it at that
-	// boundary if the distinction matters.
+	// An upstream 404 from httpc is an *httpc.APIError, not this: map it at that
+	// boundary if a handler should answer 404 for it.
 	ErrNotFound = errors.New("not found")
 
 	// ErrInvalidInput is "the caller sent something unusable" for a reason no
