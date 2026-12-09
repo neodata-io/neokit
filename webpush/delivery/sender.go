@@ -31,6 +31,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -234,10 +235,8 @@ func (s *Sender) deliver(ctx context.Context, sub webpush.Subscription, payload 
 		return false
 	}
 	// The body is only used to log a rejection reason, so bound the read: an
-	// unexpected oversized response should not amplify memory or flood the log,
-	// and a bounded prefix still drains enough for connection reuse.
-	body, _ := readLimited(resp)
-	_ = resp.Body.Close()
+	// unexpected oversized response should not amplify memory or flood the log.
+	body := readAndClose(resp.Body)
 
 	switch {
 	case resp.StatusCode == http.StatusGone || resp.StatusCode == http.StatusNotFound:
@@ -266,10 +265,18 @@ func (s *Sender) deliver(ctx context.Context, sub webpush.Subscription, payload 
 // maxLoggedBody bounds how much of a rejection body reaches the log.
 const maxLoggedBody = 1 << 10
 
-func readLimited(resp *http.Response) ([]byte, error) {
-	buf := make([]byte, maxLoggedBody)
-	n, err := resp.Body.Read(buf)
-	return buf[:n], err
+// maxDrained bounds what is discarded past the logged prefix; beyond it a new
+// connection is cheaper than reading on.
+const maxDrained = 64 << 10
+
+// readAndClose returns the body's first maxLoggedBody bytes and drains the rest
+// up to maxDrained, because before Go 1.27 a body closed short of EOF tears its
+// connection down and the next push pays a TLS handshake.
+func readAndClose(body io.ReadCloser) []byte {
+	b, _ := io.ReadAll(io.LimitReader(body, maxLoggedBody))
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, maxDrained+1))
+	_ = body.Close()
+	return b
 }
 
 // endpointHost trims a push endpoint to its host for logging — enough to tell
