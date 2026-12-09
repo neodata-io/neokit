@@ -111,6 +111,12 @@ neokit sets these defaults. Your code can still break them.
 - Middleware applies to routes registered after it.
 - A returned error is rendered after middleware unwinds; read its status with
   `a.Errors.StatusForError(err)`, not `c.Response().StatusCode()`.
+- Fiber's `static` middleware serves nothing on fasthttp v1.82.0, which neokit
+  requires: it appends `/` to the path, and fasthttp now answers that with 404
+  for a regular file. Serve files with `c.SendFile` behind a strict name check.
+- `c.FormFile` parses with the app-wide body limit, so a per-route limit raised
+  in `HeaderReceived` no longer holds on fasthttp v1.82.0. Read that form with
+  `c.RequestCtx().MultipartFormWithLimit(limit)`.
 - A long-lived response (SSE, WebSocket, NDJSON) selects on
   `a.StreamContext(c)`, not the request context or `a.Context()`, and calls
   `cancel` inside the stream body.

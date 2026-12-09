@@ -12,6 +12,13 @@ Changes a service built on neokit could notice. Releases are minor tags only
   syntax and its S256 hash against the challenge in constant time, and fails
   closed on anything malformed.
 
+### Docs
+
+- `docs/using-neokit.md` warns that Fiber's `static` middleware serves no files
+  on fasthttp v1.82.0, which neokit requires, and that a per-route body limit
+  set in `HeaderReceived` no longer reaches `c.FormFile`. Both say what to use
+  instead.
+
 ## v0.26.0 — 2026-12-09
 
 ### Docs
