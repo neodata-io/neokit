@@ -27,6 +27,9 @@ Two globals:
   `app.Run` drains as its `background-work` shutdown step. A subsystem that wants
   its own drain uses a `safe.Group` of its own.
 
+`app.New` also installs its tracer provider, meter provider and propagator as
+OpenTelemetry's globals, which is where instrumentation libraries look for them.
+
 Pre-1.0: the API may change between `v0.x` releases.
 
 ## A new project
@@ -113,10 +116,12 @@ wherever the scrape comes from.
 
 `/healthz` is mounted for you and answers 200 unconditionally — a liveness probe
 that consulted a dependency would have Kubernetes restart a healthy process
-because its database blinked. Probes and scrapes are registered above the
-middleware chain, so none of them are logged or counted: a ten-second liveness
+because its database blinked. `/healthz` and `/metrics` are registered above
+the middleware chain, so neither is logged or counted: a ten-second liveness
 interval is 8 640 log lines a day, and metering a scrape means recording a data
-point about the act of collecting data points.
+point about the act of collecting data points. A probe you mount yourself, like
+the `/readyz` below, goes through the chain; set `a.Errors.QuietPath` to keep
+its successes out of the request log.
 
 **Readiness is yours to mount**, because only you know what "ready" means for
 this service and where the answer may safely be read. `health` is the registry:
@@ -311,7 +316,7 @@ gets exactly that.
 | | `backup` | a fresh snapshot streamed on demand, and a dated copy written daily at a set local time, with retention |
 | | `cache` | stale-while-revalidate `GetOrFetch`, `GetOrFetchWithBackoff` for a source that may be down from the start; `Fetch` adds a `Status` saying when a value is only being kept alive through an outage |
 | Background | `safe` | goroutine recovery, `Group` supervision, `Pool` for concurrency-capped one-shot tasks, `All`/`AllLimit` fan-out |
-| | `jobs` | `Job{Every, Timeout, RunAtStart, Do}` — periodic work that is bounded and panic-guarded |
+| | `jobs` | `Job{Every, Timeout, RunAtStart, Do}` — periodic work that is bounded and panic-guarded; `Daily` for once a day at a set local time |
 | | `pubsub` | `Bus[T]` — keyed fan-out for SSE/WebSocket, drop-on-slow |
 | Observability | `logx` | `slog` context handler, canonical `Err` attribute, request-id propagation |
 | | `tracing` `metrics` | OpenTelemetry traces and metrics — `/metrics` to scrape, OTLP to push, one set of instruments |

@@ -5,6 +5,30 @@ Changes a service built on neokit could notice. Releases are minor tags only
 
 ## Unreleased
 
+## v0.24.0 — 2026-12-09
+
+### Security
+
+- **`httpc`: the LAN policy (`IsInternalAddr`) refuses `192.0.0.192`,** Oracle
+  Cloud's legacy metadata address. The strict policy already did.
+
+### Fixed
+
+- `fiberx.BindAndValidate` accepts a JSON array body and validates each
+  element; a map body is bound without validation. Both used to answer 400
+  with the validator's own message, which named a Go type.
+- `app.New` returns an error for a malformed `CORS_ORIGINS` entry (no scheme, a
+  path) instead of panicking.
+- `notify`: an ntfy title or tag cut to 256 bytes no longer splits a character
+  into invalid UTF-8.
+- `webpush/delivery`: a rejected push drains its response, so on Go 1.26 the
+  next push reuses the connection instead of a new TLS handshake.
+
+### Changed
+
+- Dependencies updated: OpenTelemetry 1.48 (contrib 0.73), fasthttp 1.82,
+  go-oidc 3.22, golang-jwt 5.4, modernc sqlite 1.64.
+
 ## v0.23.0 — 2026-12-04
 
 ### Changed

@@ -10,10 +10,10 @@ type Policy struct {
 	// MaxLifetime caps a session's total age no matter how active it is.
 	//
 	// Without it the sliding renewal has no ceiling, so a browser checking in
-	// once a month stays signed in forever. Owner and Groups are the snapshot
-	// taken at login and are never re-derived, so this is what eventually forces
-	// a fresh handshake — the real bound on how long a revoked identity keeps
-	// access, and the cost of raising it.
+	// once a month stays signed in forever. Groups are the snapshot taken at
+	// login (fiberauth re-derives Owner from them per request), so this is what
+	// eventually forces a fresh handshake — the real bound on how long a revoked
+	// identity keeps access, and the cost of raising it.
 	MaxLifetime time.Duration
 
 	// TouchInterval is the minimum gap between last-seen writes. Without it every
