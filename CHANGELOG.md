@@ -5,6 +5,8 @@ Changes a service built on neokit could notice. Releases are minor tags only
 
 ## Unreleased
 
+## v0.25.0 — 2026-12-09
+
 ### Security
 
 - **`app`: without `METRICS_TOKEN`, `/metrics` refuses a request carrying a
