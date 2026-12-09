@@ -5,6 +5,8 @@ Changes a service built on neokit could notice. Releases are minor tags only
 
 ## Unreleased
 
+## v0.26.0 — 2026-12-09
+
 ### Docs
 
 - **`docs/using-neokit.md`, for the service side.** A table from code a service
