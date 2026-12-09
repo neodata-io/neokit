@@ -21,6 +21,14 @@ Changes a service built on neokit could notice. Releases are minor tags only
   used to read as "no login" and start the service open; the error now names the
   blank fields. None of the four is still no login: `(nil, nil)`. Replace
   `p, ok := oidcauth.New(cfg)` with `p, err := …` and treat a nil `p` as off.
+- **`app` answers only host names it can own (`fiberx.HostGuard`), which stops
+  DNS rebinding.** A page that pointed its own domain at a service could read
+  every answer as same-origin; the cross-origin guard cannot see that. IP
+  addresses, `localhost`, single labels and private suffixes (`.lan`, `.local`,
+  `.home.arpa`, `.internal`, `.ts.net`, the RFC 6761 test names) pass; any other
+  name answers `403 host_not_allowed`. **A service reached by a public domain
+  must set `ALLOWED_HOSTS`** (`app.example.com`, `.example.com` for a domain,
+  `*` for off), or `Security.Hosts.Dynamic` for names kept in a database.
 
 ### Changed
 

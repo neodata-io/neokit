@@ -43,6 +43,13 @@ type Base struct {
 	// port sets CORS_ORIGINS=http://localhost:3000 itself.
 	CorsOrigins []string `env:"CORS_ORIGINS" envSeparator:","`
 
+	// AllowedHosts is the host names this service answers to beyond those no
+	// stranger can own (IP addresses, localhost, single labels, .lan, .local, …),
+	// comma-separated: "app.example.com", ".example.com" for a domain and its
+	// subdomains, or "*" to answer to any name. Any other name gets 403, which is
+	// what stops DNS rebinding. See fiberx.HostGuard.
+	AllowedHosts []string `env:"ALLOWED_HOSTS" envSeparator:","`
+
 	// TrustedProxies is the addresses or CIDR ranges of the reverse proxies in
 	// front of this service, comma-separated: "10.0.0.2" or "172.16.0.0/12".
 	//

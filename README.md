@@ -174,6 +174,13 @@ one that ships without them.
   state — the rule is Go's own `net/http.CrossOriginProtection`. This is what
   protects a service with *no* login on a private network, which any page its
   users visit can otherwise reach through their browser.
+- **Only names the service can own are answered.** A page can point its own
+  domain at the service's address (DNS rebinding) and then read every answer as
+  same-origin, which the write guard cannot see. So a Host that is not an IP
+  address, `localhost`, a single label or a private suffix (`.lan`, `.local`,
+  `.home.arpa`, `.internal`, `.ts.net`, …) answers `403 host_not_allowed`
+  unless `ALLOWED_HOSTS` names it. A service reached by a public domain sets
+  `ALLOWED_HOSTS=app.example.com`.
 - **Bounded requests**: 1 MiB bodies, 16 KB of headers, a deadline for sending
   one.
 - **Errors say nothing they should not**: a public sentence and a stable code;
@@ -309,7 +316,7 @@ gets exactly that.
 | | `lifecycle` | `Signals` context + a LIFO named shutdown `Stack` |
 | | `config` | `config.Base`, the settings every service has, and `Load` to parse the environment into your own struct |
 | | `buildinfo` | version/commit/date with Go's embedded VCS metadata as the fallback |
-| HTTP in | `fiberx` | `{"error": …}` envelope, bind+validate, metrics/logging middleware, security headers, the cross-origin write guard, a rate limiter, `Created` + `Location`, strong ETags + 304 for cacheable bytes (`NotModified` before the work) |
+| HTTP in | `fiberx` | `{"error": …}` envelope, bind+validate, metrics/logging middleware, security headers, the cross-origin write guard, the host-name check against DNS rebinding, a rate limiter, `Created` + `Location`, strong ETags + 304 for cacheable bytes (`NotModified` before the work) |
 | Login | `oidcauth` | provider-agnostic OpenID Connect relying party: PKCE, nonce, typed error sentinels |
 | | `oidcauth/fiberauth` | the browser half — handshake routes, `__Host-` cookies, session middleware, guards — and API tokens recognised wherever a session is |
 | | `session` | `Session`, `Store`, `Policy` — and `NewSQLite`, the store neokit ships. Standard library only |

@@ -138,6 +138,7 @@ service can rely on in the next.
 | --- | --- | --- |
 | Response headers | `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, a CSP that allows nothing | `Options.Security` → `Headers` |
 | Cross-site writes | A browser's write from another origin is refused (`403 cross_origin`) unless the origin is in `CORS_ORIGINS` | `Options.Security` → `TrustedOrigins`, `AllowCrossOriginWrites` |
+| Host names | Only IP addresses, `localhost`, single labels and private suffixes are answered (`403 host_not_allowed`), which stops DNS rebinding | `ALLOWED_HOSTS`, `Options.Security` → `Hosts` |
 | Request bounds | 1 MiB body, 16 KB headers, 15 s to send a request, 120 s idle | `Options.Fiber` |
 | Error bodies | Public sentence and code only; panics recovered and logged with a stack | `a.Errors.Mapper` |
 | Client address | The connection's own peer; forwarded headers ignored | `TRUSTED_PROXIES` |
@@ -148,8 +149,9 @@ service can rely on in the next.
 
 The cross-site check is the one to understand rather than just leave on. It
 matters most for a service with *no* login, open on a private network: any page
-its users visit can make their browser send it a request, and that check is the
-only thing in the way. See `fiberx.CrossOriginGuard` for the exact rule.
+its users visit can make their browser send it a request, and that check and the
+host check are what stand in the way. See `fiberx.CrossOriginGuard` and
+`fiberx.HostGuard` for the exact rules.
 
 These are decisions neokit cannot make for you:
 
@@ -195,8 +197,8 @@ fail. A test that passes either way is documentation, not a check.
 6. Write the module's `Register` and handlers; add your sentinels to
    `httpx.MapError`.
 7. Wire it in `wiring.go`, pushing each resource as it is built.
-8. Set `CORS_ORIGINS` to your frontend's origin, `TRUSTED_PROXIES` to your
-   proxy's address, and the four `OIDC_*` variables when it should stop being
+8. Set `CORS_ORIGINS` to your frontend's origin, `ALLOWED_HOSTS` to the domain
+   it is reached by, `TRUSTED_PROXIES` to your proxy's address, and the four `OIDC_*` variables when it should stop being
    open.
 9. Keep the `Dockerfile`: it builds a static binary into an image with no shell
    that runs as an unprivileged user, with the database on the `/data` volume.
