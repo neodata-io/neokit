@@ -10,6 +10,9 @@
 // so an application on a different HTTP stack can reuse everything here and write
 // only the small part that is framework-shaped.
 //
+// [VerifyPKCE] is the one piece for the other side: a service that issues its own
+// codes, such as a native app's sign-in, checks the app's verifier with it.
+//
 // # Secure by default
 //
 // The defaults are the strict reading of the specs, and there is no knob to relax

@@ -70,6 +70,7 @@ change between `v0.x.0` tags.
 | a webhook, ntfy or Apprise call | `notify.NewWebhook`, `notify.NewNtfy`, `notify.NewApprise`; `notify.Multi` to fan out |
 | login, sessions, cookies | `oidcauth.New(oidcauth.Config{…})`, `session.NewSQLite(db)`, `a.Login(fiberauth.Options{…})`; `gate.RequireOwner()`, `gate.RequireAuth()` |
 | reading a cookie to find out who is calling | `fiberauth.IdentityFrom(c)` |
+| checking a PKCE verifier against a stored challenge (you issue codes, e.g. to your own app) | `oidcauth.VerifyPKCE(verifier, challenge)`: RFC 7636 syntax, S256, constant time. The client side is `oidcauth.NewHandshake` and `oauth2.S256ChallengeFromVerifier` |
 | redirecting to a `?next=` or return-to path | `fiberauth.SafeReturnPath(raw)`: open-redirect guard |
 | an API token table and a bearer check | `apitoken.NewSQLite(db, …)` in `fiberauth.Options.Tokens`; your own routes: `fiberauth.APITokenMiddleware` |
 | sending Web Push | `webpush.GenerateKeys()` once, then `delivery.New(store, keys, delivery.Options{})` |

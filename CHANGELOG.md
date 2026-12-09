@@ -5,6 +5,13 @@ Changes a service built on neokit could notice. Releases are minor tags only
 
 ## Unreleased
 
+### Added
+
+- **`oidcauth.VerifyPKCE(verifier, challenge)`** for a service that issues its
+  own codes, such as a native app's sign-in: it checks the verifier's RFC 7636
+  syntax and its S256 hash against the challenge in constant time, and fails
+  closed on anything malformed.
+
 ## v0.26.0 — 2026-12-09
 
 ### Docs

@@ -194,7 +194,6 @@ oidcauth.ErrUntrusted
 oidcauth.ExpiredSweeper
 oidcauth.Handshake
 oidcauth.Identity
-oidcauth.NewHandshake
 oidcauth.Policy
 oidcauth.Provider
 oidcauth.Session
