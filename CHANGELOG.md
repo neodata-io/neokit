@@ -5,6 +5,8 @@ Changes a service built on neokit could notice. Releases are minor tags only
 
 ## Unreleased
 
+## v0.27.0 — 2026-12-09
+
 ### Added
 
 - **`oidcauth.VerifyPKCE(verifier, challenge)`** for a service that issues its
