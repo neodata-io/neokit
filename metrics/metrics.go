@@ -81,9 +81,8 @@ type Pipeline struct {
 	Shutdown func(context.Context) error
 }
 
-// runtimeReadInterval bounds how often the runtime instrumentation re-reads
-// MemStats (a stop-the-world call). One second is plenty fresh for GC/heap trends
-// and keeps the read cheap on a host that lives for weeks.
+// runtimeReadInterval bounds how often the runtime instrumentation refreshes its
+// readings: fresh enough for GC and heap trends, cheap on a long-lived host.
 const runtimeReadInterval = time.Second
 
 // Init builds the MeterProvider, its readers, and Go runtime instrumentation, and
@@ -176,7 +175,7 @@ func Init(ctx context.Context, cfg Config) (Pipeline, error) {
 	// instrumented.
 	if err := runtime.Start(
 		runtime.WithMeterProvider(mp),
-		runtime.WithMinimumReadMemStatsInterval(runtimeReadInterval),
+		runtime.WithMinimumRefreshInterval(runtimeReadInterval),
 	); err != nil {
 		log.Warn("runtime metrics instrumentation failed to start", logx.Err(err))
 	}
