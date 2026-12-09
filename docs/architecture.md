@@ -143,7 +143,7 @@ service can rely on in the next.
 | Client address | The connection's own peer; forwarded headers ignored | `TRUSTED_PROXIES` |
 | Cross-site reads | None: CORS allows no origin until `CORS_ORIGINS` names one | `CORS_ORIGINS` |
 | Logs and spans | Route templates only, never raw paths; a client's `X-Request-Id` kept only if short and plain | — |
-| Metrics | Route templates only; served to a direct scrape, refused through a trusted proxy unless `METRICS_TOKEN` is set | `METRICS_TOKEN` |
+| Metrics | Route templates only; served to a direct scrape, refused through a trusted proxy or with a forwarding header unless `METRICS_TOKEN` is set | `METRICS_TOKEN` |
 | Outbound calls | `httpc` clients are bounded, retried, and can refuse internal addresses | `httpc.GuardedTransport` |
 
 The cross-site check is the one to understand rather than just leave on. It

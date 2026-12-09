@@ -338,6 +338,22 @@ func New(o Options) (*App, error) {
 	return a, nil
 }
 
+// forwardedHeaders are what reverse proxies add to a request they relay. Without
+// TRUSTED_PROXIES they are the only sign that a peer is not the scraper itself.
+var forwardedHeaders = []string{
+	fiber.HeaderXForwardedFor, fiber.HeaderXForwardedHost, fiber.HeaderXForwardedProto,
+	"Forwarded", "X-Real-Ip",
+}
+
+func forwarded(c fiber.Ctx) bool {
+	for _, h := range forwardedHeaders {
+		if c.Get(h) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // isAddrOrRange reports whether s is something a proxy can be named by.
 func isAddrOrRange(s string) bool {
 	s = strings.TrimSpace(s)
@@ -349,7 +365,8 @@ func isAddrOrRange(s string) bool {
 }
 
 // bearerGuard requires `Authorization: Bearer <token>`. With no token it serves
-// only a direct peer: a request a trusted proxy forwarded came from outside.
+// only a direct peer: a request from a trusted proxy, or carrying a forwarding
+// header, came from outside. A proxy that adds no such header goes unseen.
 //
 // The comparison is constant-time. A token check that returns as soon as it
 // finds a wrong byte leaks the correct prefix through its own timing, and
@@ -358,7 +375,7 @@ func isAddrOrRange(s string) bool {
 func bearerGuard(token string) fiber.Handler {
 	if token == "" {
 		return func(c fiber.Ctx) error {
-			if c.IsProxyTrusted() {
+			if c.IsProxyTrusted() || forwarded(c) {
 				return fiber.NewError(fiber.StatusForbidden, "set METRICS_TOKEN to scrape through a proxy")
 			}
 			return c.Next()

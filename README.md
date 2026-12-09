@@ -109,8 +109,10 @@ Nothing is declared or recorded twice — the two are readers on one MeterProvid
 so a metric you add anywhere shows up on both without being touched again.
 
 **Without `METRICS_TOKEN` the endpoint answers only direct scrapes**, which is
-fine on a private network; a request forwarded by a proxy in `TRUSTED_PROXIES`
-gets 403. Set `METRICS_TOKEN` and it requires `Authorization: Bearer …` — the
+fine on a private network; a request from a proxy in `TRUSTED_PROXIES`, or one
+carrying a forwarding header such as `X-Forwarded-For`, gets 403. A proxy that
+adds no such header cannot be told from a direct scrape, so behind one set the
+token. Set `METRICS_TOKEN` and it requires `Authorization: Bearer …` — the
 same header Prometheus sends from `authorization:` in a scrape config —
 wherever the scrape comes from.
 

@@ -5,6 +5,14 @@ Changes a service built on neokit could notice. Releases are minor tags only
 
 ## Unreleased
 
+### Security
+
+- **`app`: without `METRICS_TOKEN`, `/metrics` refuses a request carrying a
+  forwarding header** (`X-Forwarded-For`, `-Host`, `-Proto`, `Forwarded`,
+  `X-Real-Ip`) with 403. Without `TRUSTED_PROXIES` every peer looked direct, so a
+  reverse proxy handed the scrape to the internet. A proxy that adds none of
+  these headers is still not detected; set `METRICS_TOKEN` there.
+
 ## v0.24.0 — 2026-12-09
 
 ### Security

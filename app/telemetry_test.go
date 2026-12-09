@@ -176,6 +176,19 @@ func TestMetricsWithoutATokenAreRefusedThroughATrustedProxy(t *testing.T) {
 	}
 }
 
+// Without TRUSTED_PROXIES every peer looks direct, so a forwarding header is the
+// only sign a proxy relayed the scrape from outside; without a token it is refused.
+func TestMetricsWithoutATokenAreRefusedWhenAProxyForwardedThem(t *testing.T) {
+	a := newAppWith(t, app.Options{Base: config.Base{}})
+	for _, h := range []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded", "X-Real-Ip"} {
+		resp := request(t, a, http.MethodGet, app.MetricsPath, map[string]string{h: "203.0.113.7"})
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Errorf("with %s: status = %d, want 403", h, resp.StatusCode)
+		}
+	}
+}
+
 // With a token the proxy is irrelevant: the token is the gate.
 func TestAMetricsTokenStillAdmitsAScrapeThroughAProxy(t *testing.T) {
 	a := newAppWith(t, app.Options{Base: config.Base{TrustedProxies: []string{"0.0.0.0"}, MetricsToken: "s3cr3t"}})
