@@ -509,6 +509,27 @@ func TestLogoutClearsEveryCookieNameItCouldHaveUsed(t *testing.T) {
 	}
 }
 
+// Two services on one host share its cookies whatever their ports, so a common
+// default name would have signing into one sign you out of the other.
+func TestTheCookiePrefixDefaultsToTheAppName(t *testing.T) {
+	for name, want := range map[string]string{"okstables": "okstables_session", "My App": "my-app_session"} {
+		a, err := neoapp.New(neoapp.Options{
+			Name: name, Base: config.Base{LogLevel: "error"},
+			Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+		if err != nil {
+			t.Fatalf("app.New: %v", err)
+		}
+		t.Cleanup(func() { _ = a.Close() })
+		g := New(a, Options{Sessions: newMemStore(), RateLimit: -1})
+
+		resp := do(t, a.HTTP, httptest.NewRequest(http.MethodPost, g.LogoutPath(), nil))
+		if !clearsCookie(resp, want) {
+			t.Errorf("app %q: logout did not clear %q", name, want)
+		}
+	}
+}
+
 // clearsCookie reports whether the response expires the named cookie.
 func clearsCookie(resp *http.Response, name string) bool {
 	for _, c := range resp.Cookies() {

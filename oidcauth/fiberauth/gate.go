@@ -113,7 +113,8 @@ type Options struct {
 	Sessions oidcauth.SessionStore
 
 	// CookiePrefix namespaces the two cookies: "{prefix}_session" and
-	// "{prefix}_auth_state". Defaults to "auth".
+	// "{prefix}_auth_state". Defaults to the app's name, lowercased, so two
+	// services on one host do not share a cookie.
 	//
 	// Choose it once and keep it: changing it signs everyone out, because the
 	// browser still holds a cookie under the old name that nothing reads.
@@ -229,7 +230,7 @@ type Gate struct {
 func New(a *app.App, o Options) *Gate {
 	prefix := strings.TrimSpace(o.CookiePrefix)
 	if prefix == "" {
-		prefix = "auth"
+		prefix = cookiePrefixFor(a.Name)
 	}
 	g := &Gate{
 		provider:      o.Provider,
@@ -357,3 +358,21 @@ func (g *Gate) WhoamiPath() string { return g.apiBase + "/auth/whoami" }
 
 // SessionsPath is the owner-only session list.
 func (g *Gate) SessionsPath() string { return g.apiBase + "/auth/sessions" }
+
+// cookiePrefixFor makes an app name safe as a cookie name: lowercase letters,
+// digits, '-' and '_', anything else becoming '-'.
+func cookiePrefixFor(name string) string {
+	safe := strings.Trim(strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '_':
+			return r
+		case r >= 'A' && r <= 'Z':
+			return r + ('a' - 'A')
+		}
+		return '-'
+	}, strings.TrimSpace(name)), "-")
+	if safe == "" {
+		return "auth"
+	}
+	return safe
+}
