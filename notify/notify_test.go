@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/neodata-io/neokit/httpc"
 )
@@ -136,6 +137,24 @@ func TestNtfyStripsControlCharactersFromHeaders(t *testing.T) {
 	// A comma separates tags on the wire, so one inside a tag would split it.
 	if tags := got.header.Get("Tags"); strings.Count(tags, ",") != 1 {
 		t.Errorf("Tags = %q, want exactly one separator", tags)
+	}
+}
+
+// The length bound must not cut a character in half: a header that is not
+// valid UTF-8 is mangled or refused on the far side.
+func TestNtfyBoundsALongTitleWithoutSplittingACharacter(t *testing.T) {
+	srv, got := recorder(t, http.StatusOK)
+	s := NewNtfy(srv.URL, "", Options{})
+
+	if err := s.Send(t.Context(), Notification{Title: "a" + strings.Repeat("é", 300)}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	title := got.header.Get("Title")
+	if !utf8.ValidString(title) {
+		t.Errorf("Title is not valid UTF-8: ends in %q", title[len(title)-3:])
+	}
+	if len(title) > 256 {
+		t.Errorf("Title is %d bytes, want at most 256", len(title))
 	}
 }
 
