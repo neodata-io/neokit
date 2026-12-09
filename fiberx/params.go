@@ -17,14 +17,17 @@ import (
 // comparing it against its own "app:netflix" would never match.
 //
 // Use this for any parameter whose value is an opaque id rather than something
-// the route shape guarantees. A value with no escapes is returned unchanged, and
-// a malformed escape sequence falls back to the raw segment rather than erroring
-// — the handler rejects it as an unknown id, which is the right answer.
+// the route shape guarantees. A value with no escapes is returned unchanged. A
+// malformed escape returns "", no id, so it fails closed even in a handler that
+// passes ids on unchecked.
 func PathParam(c fiber.Ctx, key string) string {
-	raw := c.Params(key)
+	return decodeParam(c.Params(key))
+}
+
+func decodeParam(raw string) string {
 	decoded, err := url.PathUnescape(raw)
 	if err != nil {
-		return raw
+		return ""
 	}
 	return decoded
 }

@@ -12,6 +12,13 @@ Changes a service built on neokit could notice. Releases are minor tags only
   syntax and its S256 hash against the challenge in constant time, and fails
   closed on anything malformed.
 
+### Security
+
+- **`fiberx.PathParam` returns `""` for a malformed percent-escape** instead of
+  the raw segment. A handler that passes ids on without checking them against a
+  list forwarded `light.%zz` as an id. Treat `""` as no id, as you already do
+  for a missing one.
+
 ### Docs
 
 - `docs/using-neokit.md` warns that Fiber's `static` middleware serves no files
