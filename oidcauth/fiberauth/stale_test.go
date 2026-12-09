@@ -54,14 +54,15 @@ func tokenGate(t *testing.T, maxAge time.Duration) *Gate {
 	})
 }
 
-// A token keeps the groups it was made with, so one that never expires keeps
-// access for good after its maker loses it. Unset therefore means a year.
-func TestATokenExpiresWithinAYearUnlessToldOtherwise(t *testing.T) {
+// A token keeps the groups it was made with, so by default it must not keep a
+// revoked person's rights longer than a session would.
+func TestATokenKeepsStaleRightsNoLongerThanASessionUnlessToldOtherwise(t *testing.T) {
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	sessionCap := oidcauth.DefaultPolicy().MaxLifetime
 
 	got := tokenGate(t, 0).tokenExpiry(now, nil)
-	if got == nil || !got.Equal(now.Add(DefaultTokenMaxAge)) {
-		t.Errorf("expiry with TokenMaxAge unset = %v, want %v", got, now.Add(DefaultTokenMaxAge))
+	if got == nil || got.After(now.Add(sessionCap)) {
+		t.Errorf("expiry with TokenMaxAge unset = %v, want no later than %v", got, now.Add(sessionCap))
 	}
 }
 
