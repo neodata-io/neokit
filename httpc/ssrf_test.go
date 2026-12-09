@@ -215,6 +215,7 @@ func TestPoliciesCoverTheRangesBetweenPrivateAndPublic(t *testing.T) {
 		// Metadata endpoints outside link-local.
 		{"168.63.129.16", true, true}, // Azure WireServer, a public-looking address
 		{"fd00:ec2::254", true, true}, // AWS IMDS over IPv6, inside ULA
+		{"192.0.0.192", true, true},   // Oracle Cloud legacy metadata
 
 		// NAT64 and 6to4 are judged by the IPv4 address they translate to.
 		{"64:ff9b::a9fe:a9fe", true, true},    // 169.254.169.254

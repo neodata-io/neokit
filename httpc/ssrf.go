@@ -91,6 +91,7 @@ var internalRanges = []netip.Prefix{
 	netip.MustParsePrefix("240.0.0.0/4"),        // reserved, and broadcast
 	netip.MustParsePrefix("100.100.100.200/32"), // Alibaba Cloud metadata
 	netip.MustParsePrefix("168.63.129.16/32"),   // Azure WireServer
+	netip.MustParsePrefix("192.0.0.192/32"),     // Oracle Cloud legacy metadata
 	netip.MustParsePrefix("fd00:ec2::254/128"),  // AWS IMDS over IPv6
 	netip.MustParsePrefix("::/96"),              // IPv4-compatible, deprecated
 	netip.MustParsePrefix("::ffff:0:0:0/96"),    // SIIT-translated, deprecated
