@@ -303,12 +303,12 @@ func TestATokenFromAnotherLoginIsRefused(t *testing.T) {
 	r := newTokenRig(t, &p)
 	tok := r.mint(memberCookie, "ci")
 
-	other, ok := oidcauth.New(oidcauth.Config{
+	other, err := oidcauth.New(oidcauth.Config{
 		Issuer: "https://other-idp.example.com", ClientID: "app", ClientSecret: "s",
 		BaseURL: "http://app.test", OwnerGroup: "admins",
 	})
-	if !ok {
-		t.Fatal("New declined a complete config")
+	if err != nil {
+		t.Fatalf("oidcauth.New: %v", err)
 	}
 	p = other
 

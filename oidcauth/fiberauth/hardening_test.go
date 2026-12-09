@@ -17,11 +17,11 @@ import (
 // A login with no owner group grants nobody admin rights, which an operator
 // should hear about at boot rather than discover at the first 403.
 func TestALoginWithoutAnOwnerGroupIsReportedAtBoot(t *testing.T) {
-	p, ok := oidcauth.New(oidcauth.Config{
+	p, err := oidcauth.New(oidcauth.Config{
 		Issuer: "https://id.example.com", ClientID: "app", ClientSecret: "s", BaseURL: "http://app.test",
 	})
-	if !ok {
-		t.Fatal("New declined a complete config")
+	if err != nil {
+		t.Fatalf("oidcauth.New: %v", err)
 	}
 	var buf bytes.Buffer
 	New(newTestApp(t), Options{

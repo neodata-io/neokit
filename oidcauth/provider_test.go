@@ -473,12 +473,12 @@ func TestDiscoveryErrorDoesNotLeakTheResponseBody(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p, ok := New(Config{Issuer: srv.URL, ClientID: "id", ClientSecret: "sec", BaseURL: "https://a.test"})
-	if !ok {
-		t.Fatal("New should build with a full config")
+	p, err := New(Config{Issuer: srv.URL, ClientID: "id", ClientSecret: "sec", BaseURL: "https://a.test"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
 	}
 
-	err := p.CheckHealth(t.Context())
+	err = p.CheckHealth(t.Context())
 	if err == nil {
 		t.Fatal("want an error from a 500 discovery response")
 	}
@@ -535,11 +535,11 @@ func TestCheckHealthVerifiesClientCredentials(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := newSrv(tc.tokenResp)
 			defer srv.Close()
-			p, ok := New(Config{Issuer: srv.URL, ClientID: "app", ClientSecret: "sec", BaseURL: "https://a.test"})
-			if !ok {
-				t.Fatal("New declined a full config")
+			p, err := New(Config{Issuer: srv.URL, ClientID: "app", ClientSecret: "sec", BaseURL: "https://a.test"})
+			if err != nil {
+				t.Fatalf("New: %v", err)
 			}
-			err := p.CheckHealth(t.Context())
+			err = p.CheckHealth(t.Context())
 			if tc.wantErr && err == nil {
 				t.Error("want CheckHealth to fail on a rejected client secret")
 			}

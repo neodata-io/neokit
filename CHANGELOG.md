@@ -16,6 +16,11 @@ Changes a service built on neokit could notice. Releases are minor tags only
   session cap. A token keeps its maker's groups until it expires, so someone
   removed at the provider kept owner rights through one for up to a year. Tokens
   already issued keep their expiry; set `Options.TokenMaxAge` to choose longer.
+- **`oidcauth.New` returns `(*Provider, error)`, and a half-filled login is an
+  error.** Some of Issuer, ClientID, ClientSecret and BaseURL without the rest
+  used to read as "no login" and start the service open; the error now names the
+  blank fields. None of the four is still no login: `(nil, nil)`. Replace
+  `p, ok := oidcauth.New(cfg)` with `p, err := …` and treat a nil `p` as off.
 
 ## v0.24.0 — 2026-12-09
 

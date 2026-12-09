@@ -57,9 +57,8 @@ const DefaultHTTPTimeout = 15 * time.Second
 // Config describes the provider and the client registered with it.
 //
 // The four required fields are Issuer, ClientID, ClientSecret and BaseURL. Leave
-// any of them blank and [New] declines — which is how an application makes its
-// login gate optional without a second "enabled" flag that can disagree with the
-// credentials.
+// all of them blank and [New] returns no provider, which is how an application
+// makes its login gate optional; leave only some blank and it is an error.
 type Config struct {
 	// Issuer is the provider's base URL, the value its discovery document
 	// publishes as `issuer` (e.g. "https://id.example.com"). A trailing slash
@@ -149,9 +148,18 @@ func normalizePath(p, def string) string {
 
 // Configured reports whether all four required fields are present — the same
 // condition under which [New] returns a provider. OwnerGroup is optional.
-func (c Config) Configured() bool {
-	return strings.TrimSpace(c.Issuer) != "" &&
-		strings.TrimSpace(c.ClientID) != "" &&
-		strings.TrimSpace(c.ClientSecret) != "" &&
-		strings.TrimSpace(c.BaseURL) != ""
+func (c Config) Configured() bool { return len(c.missing()) == 0 }
+
+// missing names the required fields that are blank.
+func (c Config) missing() []string {
+	var out []string
+	for _, f := range []struct{ name, value string }{
+		{"Issuer", c.Issuer}, {"ClientID", c.ClientID},
+		{"ClientSecret", c.ClientSecret}, {"BaseURL", c.BaseURL},
+	} {
+		if strings.TrimSpace(f.value) == "" {
+			out = append(out, f.name)
+		}
+	}
+	return out
 }
