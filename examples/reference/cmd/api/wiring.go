@@ -140,8 +140,6 @@ func login(a *neokit.App, cfg Config, store *sqlite.Store) (*fiberauth.Gate, err
 		Sessions:     sessions,
 		CookiePrefix: "reference",
 		Tokens:       tokens,
-		// A token for a script should not outlive the script's author's attention.
-		TokenMaxAge: 365 * 24 * time.Hour,
 	}), nil
 }
 

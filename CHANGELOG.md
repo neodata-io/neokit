@@ -12,6 +12,10 @@ Changes a service built on neokit could notice. Releases are minor tags only
   `X-Real-Ip`) with 403. Without `TRUSTED_PROXIES` every peer looked direct, so a
   reverse proxy handed the scrape to the internet. A proxy that adds none of
   these headers is still not detected; set `METRICS_TOKEN` there.
+- **`fiberauth.DefaultTokenMaxAge` is 30 days, down from a year,** matching the
+  session cap. A token keeps its maker's groups until it expires, so someone
+  removed at the provider kept owner rights through one for up to a year. Tokens
+  already issued keep their expiry; set `Options.TokenMaxAge` to choose longer.
 
 ## v0.24.0 — 2026-12-09
 

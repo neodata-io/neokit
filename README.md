@@ -239,7 +239,7 @@ tokens, err := apitoken.NewSQLite(db, apitoken.SQLiteOptions{})
 gate := a.Login(fiberauth.Options{
     Provider: provider, Sessions: sessions, CookiePrefix: "myapp",
     Tokens:      tokens,
-    TokenMaxAge: 90 * 24 * time.Hour, // optional: a year when unset, negative for no limit
+    TokenMaxAge: 90 * 24 * time.Hour, // optional: 30 days when unset, negative for no limit
 })
 ```
 
@@ -255,8 +255,10 @@ routes that manage tokens:
 | `GET {api}/auth/tokens`, `DELETE …/:id` | owner, by browser | see and revoke everyone's |
 
 A token is 256 random bits behind your prefix; only its SHA-256 is stored. It
-acts as its maker, with ownership re-derived on every request, and belongs to
-the login it was made under — point the service at another identity provider
+acts as its maker, with ownership re-derived on every request from the groups
+they had when they made it; a removal at the provider reaches a token only when
+it expires, which is why `TokenMaxAge` defaults to the 30-day session cap. It
+belongs to the login it was made under — point the service at another identity provider
 and every token is retired by that alone. A token that cannot be matched
 answers 401 even on an open route, rather than carrying on as nobody.
 
