@@ -1,0 +1,238 @@
+package fiberx
+
+import (
+	"context"
+	"log/slog"
+	"net"
+	"net/netip"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/gofiber/fiber/v3"
+)
+
+// ErrHostNotAllowed answers a request for a host name the service does not
+// answer to. Its own code, so a refused address is told apart from a refused user.
+var ErrHostNotAllowed = &APIError{
+	Status: fiber.StatusForbidden, Code: "host_not_allowed",
+	Message: "this address is not one this service answers to",
+}
+
+// HostGuardOptions configures [HostGuard]. The zero value allows only names no
+// stranger can own.
+type HostGuardOptions struct {
+	// Allowed adds names: an exact host, ".example.com" for a domain and every
+	// name under it, a URL (its host is used), or "*" to switch the check off.
+	Allowed []string
+
+	// Dynamic returns more hosts or URLs to allow, for names that live in a
+	// database such as a saved base URL. It is cached for 10 seconds, and re-read
+	// at most once a second while a name misses. Nil means none.
+	Dynamic func(context.Context) []string
+
+	// Log receives one warning per refused name. Nil means slog.Default().
+	Log *slog.Logger
+}
+
+// HostGuard refuses a request whose Host is not a name the service owns, with
+// 403 [ErrHostNotAllowed].
+//
+// It is the defence against DNS rebinding, which [CrossOriginGuard] cannot see:
+// a page that points its own name at the service's address is same-origin to the
+// browser, so it may write and read every answer. Host still carries its name.
+// Allowed without configuration: IP literals, localhost, single-label names, and
+// names under suffixes no one can register publicly (.lan, .local, .home.arpa,
+// .internal, .ts.net, the RFC 6761 test names, …).
+//
+// The host judged is [fiber.Ctx.Host], so X-Forwarded-Host counts only from a
+// proxy in TRUSTED_PROXIES.
+func HostGuard(o HostGuardOptions) fiber.Handler {
+	return newHostGuard(o, time.Now).handler()
+}
+
+const (
+	hostCacheTTL    = 10 * time.Second // how long Dynamic's answer is trusted
+	hostMissRefresh = time.Second      // the soonest a miss may re-read Dynamic
+	maxWarnedHosts  = 64               // bounds the refused names logged once each
+)
+
+// privateSuffixes are names nobody can point at an address of their choosing:
+// RFC 6761/6762/8375 special-use names, ICANN's .internal, router pseudo-TLDs,
+// and Tailscale's MagicDNS, whose records only Tailscale publishes.
+var privateSuffixes = []string{
+	"local", "lan", "home.arpa", "internal", "home", "localdomain",
+	"intranet", "corp", "private", "ts.net",
+	"test", "example", "invalid", "example.com", "example.net", "example.org",
+}
+
+type hostGuard struct {
+	off      bool
+	exact    map[string]bool
+	suffixes []string // each with its leading dot
+	dynamic  func(context.Context) []string
+	log      *slog.Logger
+	now      func() time.Time
+
+	mu     sync.Mutex // guards cached and readAt
+	cached map[string]bool
+	readAt time.Time
+
+	warnMu sync.Mutex
+	warned map[string]bool
+}
+
+func newHostGuard(o HostGuardOptions, now func() time.Time) *hostGuard {
+	g := &hostGuard{
+		exact: map[string]bool{}, dynamic: o.Dynamic,
+		log: o.Log, now: now, warned: map[string]bool{},
+	}
+	if g.log == nil {
+		g.log = slog.Default()
+	}
+	for _, entry := range o.Allowed {
+		entry = strings.TrimSpace(entry)
+		switch {
+		case entry == "":
+		case entry == "*":
+			g.off = true
+		case strings.HasPrefix(entry, "."):
+			if s := normalizeHost(entry[1:]); s != "" {
+				g.suffixes = append(g.suffixes, "."+s)
+			}
+		default:
+			if h := hostOfEntry(entry); h != "" {
+				g.exact[h] = true
+			}
+		}
+	}
+	return g
+}
+
+func (g *hostGuard) handler() fiber.Handler {
+	if g.off {
+		return func(c fiber.Ctx) error { return c.Next() }
+	}
+	return func(c fiber.Ctx) error {
+		raw := c.Host()
+		if raw == "" || g.allowed(c.Context(), raw) {
+			return c.Next()
+		}
+		g.warnOnce(normalizeHost(raw))
+		return ErrHostNotAllowed
+	}
+}
+
+// allowed reports whether raw, a Host as the request carried it, may be served.
+func (g *hostGuard) allowed(ctx context.Context, raw string) bool {
+	host := normalizeHost(raw)
+	if host == "" {
+		return false
+	}
+	if privateHost(host) || g.exact[host] {
+		return true
+	}
+	for _, s := range g.suffixes {
+		if host == s[1:] || strings.HasSuffix(host, s) {
+			return true
+		}
+	}
+	return g.fromDynamic(ctx, host)
+}
+
+// fromDynamic checks Dynamic's hosts, re-reading them when the cache has aged
+// out, or sooner when this host is not in it.
+func (g *hostGuard) fromDynamic(ctx context.Context, host string) bool {
+	if g.dynamic == nil {
+		return false
+	}
+	// The lock is held across the read so concurrent misses share one call.
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	age := now.Sub(g.readAt)
+	if g.cached == nil || age >= hostCacheTTL || (!g.cached[host] && age >= hostMissRefresh) {
+		hosts := map[string]bool{}
+		for _, u := range g.dynamic(ctx) {
+			if h := hostOfEntry(u); h != "" {
+				hosts[h] = true
+			}
+		}
+		g.cached, g.readAt = hosts, now
+	}
+	return g.cached[host]
+}
+
+// warnOnce names a refused host the first time it is seen, with the way to
+// allow it: someone whose own address is refused needs that line.
+func (g *hostGuard) warnOnce(host string) {
+	host = strings.Clone(host[:min(len(host), 253)]) // Host aliases a pooled buffer
+	g.warnMu.Lock()
+	if g.warned[host] || len(g.warned) >= maxWarnedHosts {
+		g.warnMu.Unlock()
+		return
+	}
+	g.warned[host] = true
+	g.warnMu.Unlock()
+	g.log.Warn("refused a request for a host name this service does not answer to. "+
+		"If you reach the service by this name, add it to ALLOWED_HOSTS "+
+		"(comma-separated; \".example.com\" allows a domain and its subdomains). "+
+		"Otherwise a web page tried to reach the service under its own name (DNS rebinding).",
+		"host", host)
+}
+
+// normalizeHost lowercases a host and strips its port, IPv6 brackets and one
+// trailing dot. It returns "" for something that is not a host.
+func normalizeHost(raw string) string {
+	h := strings.TrimSpace(raw)
+	if host, _, err := net.SplitHostPort(h); err == nil {
+		h = host
+	} else if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		h = h[1 : len(h)-1]
+	}
+	h = strings.TrimSuffix(strings.ToLower(h), ".")
+	// An empty label ("a..b", ".a", "a..") is not a name.
+	if h == "" || strings.ContainsAny(h, "/\\@[]") || strings.IndexFunc(h, notHostRune) >= 0 ||
+		strings.Contains(h, "..") || strings.HasPrefix(h, ".") || strings.HasSuffix(h, ".") {
+		return ""
+	}
+	if strings.Contains(h, ":") { // only an IPv6 address may carry one here
+		if _, err := netip.ParseAddr(h); err != nil {
+			return ""
+		}
+	}
+	return h
+}
+
+// notHostRune is whitespace or a control character, which no host contains.
+func notHostRune(r rune) bool { return r <= ' ' || r == 0x7f || unicode.IsSpace(r) }
+
+// hostOfEntry is the host an Allowed entry or a Dynamic URL names.
+func hostOfEntry(entry string) string {
+	if strings.Contains(entry, "://") {
+		u, err := url.Parse(strings.TrimSpace(entry))
+		if err != nil {
+			return ""
+		}
+		return normalizeHost(u.Host)
+	}
+	return normalizeHost(entry)
+}
+
+// privateHost reports whether a normalized host is one no stranger can own.
+func privateHost(host string) bool {
+	if _, err := netip.ParseAddr(host); err == nil {
+		return true
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") || !strings.Contains(host, ".") {
+		return true
+	}
+	for _, s := range privateSuffixes {
+		if host == s || strings.HasSuffix(host, "."+s) {
+			return true
+		}
+	}
+	return false
+}

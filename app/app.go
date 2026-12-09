@@ -183,9 +183,10 @@ type Options struct {
 }
 
 // Security is the browser-facing half of the standard chain: what every
-// response tells a browser, and which browsers may write.
+// response tells a browser, which browsers may write, and which host names are
+// answered.
 //
-// Both are on without being asked for. A default that has to be remembered is
+// All are on without being asked for. A default that has to be remembered is
 // one that is missing from the service written in a hurry, and neither costs
 // anything a caller would notice — see the benchmarks in fiberx.
 type Security struct {
@@ -205,6 +206,11 @@ type Security struct {
 	// browser signs into, or anything open on a private network, it is the hole
 	// the guard exists to close.
 	AllowCrossOriginWrites bool
+
+	// Hosts are the names the service answers to. Starts with Allowed set to
+	// Base.AllowedHosts; set Dynamic for names kept elsewhere, such as a base URL
+	// in the database. See [fiberx.HostGuard].
+	Hosts fiberx.HostGuardOptions
 }
 
 // App is a constructed application. Everything a caller wires against is an
@@ -461,6 +467,7 @@ func (a *App) newFiber(o Options, scrape http.Handler) *fiber.App {
 	sec := Security{
 		Headers:        fiberx.DefaultSecurityHeaders(),
 		TrustedOrigins: slices.Clone(a.Cfg.CorsOrigins),
+		Hosts:          fiberx.HostGuardOptions{Allowed: slices.Clone(a.Cfg.AllowedHosts), Log: a.Log},
 	}
 	if o.Security != nil {
 		o.Security(&sec)
@@ -506,6 +513,9 @@ func (a *App) newFiber(o Options, scrape http.Handler) *fiber.App {
 	// Ahead of everything that can answer, so a refusal further down — a 403 from
 	// the guard below, a 404, a handler's own error — leaves with them too.
 	f.Use(sec.Headers.Middleware())
+	// Before anything can answer: a name the service cannot own is a rebinding
+	// page, and the cross-origin guard below cannot see it.
+	f.Use(fiberx.HostGuard(sec.Hosts))
 	// Compress everything except Server-Sent Events: a compressor buffers the
 	// writes an event stream exists to flush immediately. EventSource always
 	// sends this Accept header, so keying off it leaves SSE uncompressed wherever
