@@ -69,9 +69,11 @@ type Base struct {
 	// counts, latencies and Go runtime stats — no request contents, no
 	// configuration.
 	//
-	// Empty serves it only to a direct peer: a request a TRUSTED_PROXIES proxy
-	// forwarded gets 403. Set it when the port is reachable from anywhere you
-	// would not hand a traffic profile to; Prometheus sends it with `authorization:`.
+	// Empty serves it only to a direct peer: a request from a TRUSTED_PROXIES
+	// proxy or carrying a forwarding header gets 403. A proxy that adds no such
+	// header looks direct, so set it behind one, and wherever the port is reachable
+	// from anywhere you would not hand a traffic profile to; Prometheus sends it
+	// with `authorization:`.
 	MetricsToken string `env:"METRICS_TOKEN"`
 
 	// DatabasePath is passed through to whatever store the application opens.
