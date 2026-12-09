@@ -22,6 +22,14 @@ Changes a service built on neokit could notice. Releases are minor tags only
   blank fields. None of the four is still no login: `(nil, nil)`. Replace
   `p, ok := oidcauth.New(cfg)` with `p, err := …` and treat a nil `p` as off.
 
+### Changed
+
+- **`fiberauth`: the cookie and token prefix default to the app's name**
+  (lowercased, e.g. `myapp_session`, `myapp_…`) instead of `auth`. Cookies are
+  shared across ports, so two services on one host signed each other out. A
+  service that left `CookiePrefix` unset signs everyone out once and stops
+  recognising `auth_` tokens; set `CookiePrefix: "auth"` to keep both.
+
 ## v0.24.0 — 2026-12-09
 
 ### Security
