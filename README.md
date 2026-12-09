@@ -201,13 +201,13 @@ Together they cost about 150 ns and no allocation per request — measured by
 ## Login gate in ten lines
 
 ```go
-authn, ok := oidcauth.New(oidcauth.Config{
+authn, err := oidcauth.New(oidcauth.Config{   // half filled in is an error
     Issuer:   os.Getenv("OIDC_ISSUER"),   ClientID:     os.Getenv("OIDC_CLIENT_ID"),
     BaseURL:  os.Getenv("OIDC_BASE_URL"), ClientSecret: os.Getenv("OIDC_CLIENT_SECRET"),
 })
 sessions, err := session.NewSQLite(db)   // creates its own table; or bring your own store
 gate := a.Login(fiberauth.Options{
-    Provider:     func() *oidcauth.Provider { if !ok { return nil }; return authn },
+    Provider:     func() *oidcauth.Provider { return authn },
     Sessions:     sessions,
     CookiePrefix: "myapp",
 })
@@ -218,9 +218,11 @@ admin := a.API.Group("/admin", gate.RequireOwner())
 order, which is the one a caller cannot arrange by hand: you need the gate to
 obtain the middleware, and by then the routes would already be mounted.
 
-`ok == false` (no credentials configured) means the gate is off: the middleware
-returns immediately, the guards pass through, and the handshake routes 404 — so
-an app can ship open and close later without a second feature flag. A service
+A nil provider (none of the four settings given) means the gate is off: the
+middleware returns immediately, the guards pass through, and the handshake
+routes 404 — so an app can ship open and close later without a second feature
+flag. Some settings without the rest is an error from `New`, because a typo must
+not start a service open. A service
 that must never run open sets `Required: true`: with no login configured its
 guards answer 503 instead of passing everyone through.
 

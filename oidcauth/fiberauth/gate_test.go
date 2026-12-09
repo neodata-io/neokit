@@ -351,12 +351,12 @@ func TestIssueSessionWithoutAStoreFailsInsteadOfPanicking(t *testing.T) {
 // RedirectURI — no network is involved.
 func testProvider(t *testing.T, baseURL string) *oidcauth.Provider {
 	t.Helper()
-	p, ok := oidcauth.New(oidcauth.Config{
+	p, err := oidcauth.New(oidcauth.Config{
 		Issuer: "https://id.example.com", ClientID: "app", ClientSecret: "s",
 		BaseURL: baseURL, OwnerGroup: "admins",
 	})
-	if !ok {
-		t.Fatal("New declined a complete config")
+	if err != nil {
+		t.Fatalf("oidcauth.New: %v", err)
 	}
 	return p
 }

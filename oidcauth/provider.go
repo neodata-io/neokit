@@ -30,26 +30,27 @@ type Provider struct {
 	provider *gooidc.Provider
 }
 
-// New builds a provider, declining (ok=false) unless [Config.Configured] holds.
+// New builds a provider. A config with none of the four required fields is no
+// login, (nil, nil); one with some but not all is an error naming the blanks,
+// so a typo stops the service instead of starting it open.
 //
-// It performs **no I/O**: discovery happens lazily on first use. That is what
-// makes it safe to call during startup wiring, on every configuration save, and
-// on a throwaway "test connection" — none of which should be able to block on a
-// provider that is slow or down.
+// It performs **no I/O**: discovery happens lazily on first use, so it is safe
+// during startup wiring, on every configuration save, and on a throwaway
+// "test connection".
 //
-// The declining return is the idiom for an optional login gate:
-//
-//	authn, ok := oidcauth.New(cfg)   // ok == false ⇒ no login configured
-func New(cfg Config) (*Provider, bool) {
+//	authn, err := oidcauth.New(cfg)   // authn == nil && err == nil ⇒ no login configured
+func New(cfg Config) (*Provider, error) {
 	cfg.Normalize()
-	if !cfg.Configured() {
-		return nil, false
+	if missing := cfg.missing(); len(missing) == 4 {
+		return nil, nil
+	} else if len(missing) > 0 {
+		return nil, fmt.Errorf("oidcauth: login is half configured: %s blank", strings.Join(missing, ", "))
 	}
 	client := cfg.HTTPClient
 	if client == nil {
 		client = httpc.NewHTTPClient(httpc.HTTPOptions{Timeout: DefaultHTTPTimeout})
 	}
-	return &Provider{cfg: cfg, http: client}, true
+	return &Provider{cfg: cfg, http: client}, nil
 }
 
 // Config returns the normalized configuration. The client secret is included —

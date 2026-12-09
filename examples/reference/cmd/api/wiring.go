@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v3/middleware/adaptor"
@@ -119,46 +118,23 @@ func login(a *neokit.App, cfg Config, store *sqlite.Store) (*fiberauth.Gate, err
 		return nil, err
 	}
 
-	if err := halfConfigured(cfg); err != nil {
-		return nil, err
-	}
-	provider, configured := oidcauth.New(oidcauth.Config{
+	// A half-filled login is an error from New, so a typo stops the boot rather
+	// than starting the service open.
+	provider, err := oidcauth.New(oidcauth.Config{
 		Issuer: cfg.OIDCIssuer, ClientID: cfg.OIDCClientID, ClientSecret: cfg.OIDCClientSecret,
 		BaseURL: cfg.OIDCBaseURL, OwnerGroup: cfg.OIDCOwnerGroup,
 	})
-	if !configured {
+	if err != nil {
+		return nil, fmt.Errorf("OIDC_* settings: %w", err)
+	}
+	if provider == nil {
 		a.Log.Warn("no login configured — the API is OPEN. Keep it on a private network, or set OIDC_ISSUER, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET and OIDC_BASE_URL.")
 	}
 
 	return a.Login(fiberauth.Options{
-		Provider: func() *oidcauth.Provider {
-			if !configured {
-				return nil
-			}
-			return provider
-		},
+		Provider:     func() *oidcauth.Provider { return provider },
 		Sessions:     sessions,
 		CookiePrefix: "reference",
 		Tokens:       tokens,
 	}), nil
-}
-
-// halfConfigured refuses a login with some of its four settings and not the
-// rest. oidcauth.New reads that as "no login", which would start the service
-// open because of a typo.
-func halfConfigured(cfg Config) error {
-	settings := []struct{ name, value string }{
-		{"OIDC_ISSUER", cfg.OIDCIssuer}, {"OIDC_CLIENT_ID", cfg.OIDCClientID},
-		{"OIDC_CLIENT_SECRET", cfg.OIDCClientSecret}, {"OIDC_BASE_URL", cfg.OIDCBaseURL},
-	}
-	var missing []string
-	for _, s := range settings {
-		if strings.TrimSpace(s.value) == "" {
-			missing = append(missing, s.name)
-		}
-	}
-	if len(missing) == 0 || len(missing) == len(settings) {
-		return nil
-	}
-	return fmt.Errorf("login is half configured: %s not set", strings.Join(missing, ", "))
 }

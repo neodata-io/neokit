@@ -2,6 +2,7 @@ package oidcauth
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -45,12 +46,22 @@ func TestNormalizeAddsALeadingSlashToPaths(t *testing.T) {
 	}
 }
 
-// New declining on an incomplete config is how an application makes its login
-// gate optional without a second "enabled" flag that can disagree.
-func TestNewDeclinesUnlessFullyConfigured(t *testing.T) {
+// A blank config is how an application ships its login gate off, without a
+// second "enabled" flag that can disagree.
+func TestNewWithNothingConfiguredMeansNoLogin(t *testing.T) {
+	for _, c := range []Config{{}, {OwnerGroup: "admins"}, {Issuer: "  "}} {
+		p, err := New(c)
+		if p != nil || err != nil {
+			t.Errorf("New(%+v) = %v, %v; want nil, nil", c, p, err)
+		}
+	}
+}
+
+// Fail closed: a typo in one setting must stop the service, not start it open.
+func TestAHalfConfiguredLoginIsAnError(t *testing.T) {
 	full := Config{Issuer: "https://id.test", ClientID: "c", ClientSecret: "s", BaseURL: "https://a.test"}
-	if _, ok := New(full); !ok {
-		t.Fatal("New declined a complete config")
+	if p, err := New(full); p == nil || err != nil {
+		t.Fatalf("New(complete) = %v, %v", p, err)
 	}
 	for _, blank := range []string{"Issuer", "ClientID", "ClientSecret", "BaseURL"} {
 		t.Run("missing "+blank, func(t *testing.T) {
@@ -59,8 +70,12 @@ func TestNewDeclinesUnlessFullyConfigured(t *testing.T) {
 			if c.Configured() {
 				t.Error("Configured must be false with a blank required field")
 			}
-			if _, ok := New(c); ok {
-				t.Error("New must decline an incomplete config")
+			p, err := New(c)
+			if p != nil || err == nil {
+				t.Fatalf("New = %v, %v; want an error", p, err)
+			}
+			if !strings.Contains(err.Error(), blank) {
+				t.Errorf("error %q does not name %s", err, blank)
 			}
 		})
 	}
@@ -74,9 +89,9 @@ func TestCookieSecureFollowsTheConfiguredBaseURL(t *testing.T) {
 		"https://app.example.com":  true,
 		"http://192.168.1.10:8080": false,
 	} {
-		p, ok := New(Config{Issuer: "https://id.test", ClientID: "c", ClientSecret: "s", BaseURL: base})
-		if !ok {
-			t.Fatalf("New declined %q", base)
+		p, err := New(Config{Issuer: "https://id.test", ClientID: "c", ClientSecret: "s", BaseURL: base})
+		if err != nil {
+			t.Fatalf("New(%q): %v", base, err)
 		}
 		if got := p.CookieSecure(); got != want {
 			t.Errorf("CookieSecure() for %q = %v, want %v", base, got, want)

@@ -133,12 +133,12 @@ func newTestProvider(t *testing.T, i *idp) *Provider {
 	t.Helper()
 	srv := httptest.NewServer(i.handler(t))
 	t.Cleanup(srv.Close)
-	p, ok := New(Config{
+	p, err := New(Config{
 		Issuer: srv.URL, ClientID: "app", ClientSecret: "s3cret",
 		BaseURL: "https://app.example.com", OwnerGroup: "admins",
 	})
-	if !ok {
-		t.Fatal("New declined a complete config")
+	if err != nil {
+		t.Fatalf("New: %v", err)
 	}
 	i.url = srv.URL
 	return p

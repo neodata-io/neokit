@@ -315,7 +315,7 @@ func TestAHalfConfiguredLoginRefusesToStart(t *testing.T) {
 		_ = svc.app.Close()
 		t.Fatal("wire succeeded with OIDC_CLIENT_SECRET missing; the service would have started open")
 	}
-	if !strings.Contains(err.Error(), "OIDC_CLIENT_SECRET") {
+	if !strings.Contains(err.Error(), "ClientSecret") {
 		t.Errorf("error = %q, want it to name the missing setting", err)
 	}
 }
