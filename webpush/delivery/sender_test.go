@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -521,5 +522,34 @@ func TestPublicKeyIsServedForSubscribing(t *testing.T) {
 	}
 	if s.PublicKey() != keys.Public {
 		t.Errorf("PublicKey() = %q, want %q", s.PublicKey(), keys.Public)
+	}
+}
+
+// A rejection's body is read only for the log, but it must still be drained:
+// closing it unread tears the connection down, and the next push pays a full
+// TLS handshake.
+func TestARejectedPushLeavesTheConnectionReusable(t *testing.T) {
+	var conns atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(strings.Repeat("x", 4<<10)))
+	}))
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	srv.StartTLS()
+	defer srv.Close()
+
+	store := &fakeStore{subs: []webpush.Subscription{browserSub(t, srv.URL)}}
+	sender := newSender(t, store, delivery.Options{})
+	for range 3 {
+		if _, err := sender.Send(t.Context(), "downloads", []byte(`{"title":"hi"}`)); err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+	}
+	if n := conns.Load(); n != 1 {
+		t.Errorf("three pushes opened %d connections, want 1", n)
 	}
 }
