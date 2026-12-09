@@ -237,6 +237,26 @@ func TestAMalformedTrustedProxyFailsAtBoot(t *testing.T) {
 	}
 }
 
+// A mistyped origin is a boot error, like a mistyped proxy, not a panic.
+func TestAMalformedCORSOriginFailsAtBoot(t *testing.T) {
+	for _, bad := range []string{"app.example.com", "https://app.example.com/path", "https://"} {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("CORS_ORIGINS entry %q panicked: %v", bad, r)
+				}
+			}()
+			_, err := app.New(app.Options{
+				Name: "testapp", Log: quiet(),
+				Base: config.Base{CorsOrigins: []string{"https://ok.example.com", bad}},
+			})
+			if err == nil {
+				t.Errorf("CORS_ORIGINS entry %q was accepted", bad)
+			}
+		}()
+	}
+}
+
 // ── Request bounds ──────────────────────────────────────────────────────────
 
 // 4 KB of headers is one single-sign-on cookie behind a shared proxy; the

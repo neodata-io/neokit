@@ -159,7 +159,7 @@ type Options struct {
 	// function, not a *fiber.Config to merge: a zero field is indistinguishable
 	// from one set to false, so any merge silently drops most of its input.
 	//
-	//	Fiber: func(c *fiber.Config) { c.TrustProxy = true },
+	//	Fiber: func(c *fiber.Config) { c.BodyLimit = 8 << 20 },
 	Fiber func(*fiber.Config)
 
 	// Security adjusts the browser-facing defences after neokit fills in its
@@ -282,6 +282,12 @@ func New(o Options) (*App, error) {
 	for _, p := range o.Base.TrustedProxies {
 		if !isAddrOrRange(p) {
 			return nil, fmt.Errorf("app: TRUSTED_PROXIES entry %q is not an IP address or a CIDR range", p)
+		}
+	}
+
+	for _, origin := range o.Base.CorsOrigins {
+		if !validCORSOrigin(origin) {
+			return nil, fmt.Errorf("app: CORS_ORIGINS entry %q is not an origin such as https://app.example.com", origin)
 		}
 	}
 
@@ -565,3 +571,15 @@ func (a *App) StreamContext(c fiber.Ctx) (context.Context, context.CancelFunc) {
 
 // signalShutdown releases shuttingDown, ending every long-lived response.
 func (a *App) signalShutdown() { a.shuttingDown.release() }
+
+// validCORSOrigin asks Fiber's CORS middleware itself, which panics on an origin
+// it cannot parse, so the rule checked at boot is the one applied later.
+func validCORSOrigin(origin string) (ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	cors.New(cors.Config{AllowOrigins: []string{origin}})
+	return true
+}
