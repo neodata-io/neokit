@@ -34,6 +34,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/neodata-io/neokit/httpc"
 )
@@ -324,7 +325,11 @@ func headerSafe(s string) string {
 	}
 	out := strings.TrimSpace(b.String())
 	if len(out) > 256 {
-		out = out[:256]
+		n := 256 // back up to a rune boundary, so the cut leaves valid UTF-8
+		for !utf8.RuneStart(out[n]) {
+			n--
+		}
+		out = out[:n]
 	}
 	return out
 }
