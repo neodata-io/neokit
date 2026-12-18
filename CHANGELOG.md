@@ -5,6 +5,19 @@ Changes a service built on neokit could notice. Releases are minor tags only
 
 ## Unreleased
 
+## v0.28.0 — 2026-12-18
+
+### Changed
+
+- Dependencies updated: Fiber 3.8, fasthttp 1.83, `golang.org/x/sys` 0.51 and
+  `golang.org/x/term` 0.49. Fiber's `static` middleware serves files again: on
+  fasthttp 1.82 it answered 404 for every file.
+
+### Docs
+
+- `docs/using-neokit.md` drops the `static` warning. The one on `c.FormFile` and
+  a per-route body limit still holds on fasthttp 1.83.
+
 ## v0.27.0 — 2026-12-09
 
 ### Added
