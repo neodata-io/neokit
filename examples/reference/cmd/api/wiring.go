@@ -10,6 +10,7 @@ import (
 	neokit "github.com/neodata-io/neokit"
 	"github.com/neodata-io/neokit/apitoken"
 	"github.com/neodata-io/neokit/app"
+	"github.com/neodata-io/neokit/buildinfo"
 	"github.com/neodata-io/neokit/health"
 	"github.com/neodata-io/neokit/ids"
 	"github.com/neodata-io/neokit/jobs"
@@ -43,7 +44,10 @@ type service struct {
 // the order things are built in, and the order they are torn down in, can be
 // read top to bottom in one place.
 func wire(cfg Config) (*service, error) {
-	a, err := neokit.New(app.Options{Name: "reference", Base: cfg.Base})
+	a, err := neokit.New(app.Options{
+		Name: "reference", Base: cfg.Base,
+		Version: buildinfo.Get(version, commit, "").String(),
+	})
 	if err != nil {
 		return nil, err
 	}

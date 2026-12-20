@@ -202,4 +202,6 @@ fail. A test that passes either way is documentation, not a check.
    open.
 9. Keep the `Dockerfile`: it builds a static binary into an image with no shell
    that runs as an unprivileged user, with the database on the `/data` volume.
-   Build it with `--build-arg PKG=./cmd/api` once `go.mod` sits beside it.
+   Build it with `--build-arg PKG=./cmd/api` once `go.mod` sits beside it, and
+   pass `VERSION` and `COMMIT` as build args: the context has no `.git`, so
+   without them the image reports `dev`.

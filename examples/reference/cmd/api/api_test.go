@@ -319,3 +319,16 @@ func TestAHalfConfiguredLoginRefusesToStart(t *testing.T) {
 		t.Errorf("error = %q, want it to name the missing setting", err)
 	}
 }
+
+// The image is built without .git, so the version the build passes in is the
+// only one its logs, spans and metrics can carry.
+func TestTheVersionTheBuildInjectedIsTheOneTheServiceReports(t *testing.T) {
+	version, commit = "v1.2.3", "0123456789abcdef"
+	t.Cleanup(func() { version, commit = "", "" })
+
+	svc := start(t, testConfig(t))
+
+	if !strings.HasPrefix(svc.app.Version, "v1.2.3 (0123456") {
+		t.Errorf("app version = %q, want v1.2.3 with the injected commit", svc.app.Version)
+	}
+}

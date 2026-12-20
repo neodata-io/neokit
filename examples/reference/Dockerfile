@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-
 # Build from the directory that holds go.mod. In this repository that is the
 # root:
 #
@@ -9,9 +7,17 @@
 # build with `--build-arg PKG=./cmd/api .` or change the default below.
 ARG PKG=./examples/reference/cmd/api
 
+# The context has no .git, so the version comes in here, for example
+# `--build-arg VERSION=$(git describe --tags) --build-arg COMMIT=$(git rev-parse HEAD)`.
+# Left blank, the service reports "dev".
+ARG VERSION=
+ARG COMMIT=
+
 # Pinned by digest so a rebuild is the same build; Dependabot moves the pins.
 FROM golang:1.27@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
 ARG PKG
+ARG VERSION
+ARG COMMIT
 WORKDIR /src
 
 # Dependencies first, so a source change does not download them again.
@@ -23,7 +29,9 @@ COPY . .
 # libc in the final image.
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/api "$PKG"
+    CGO_ENABLED=0 go build -trimpath \
+      -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" \
+      -o /out/api "$PKG"
 # The final image has no shell to create this with.
 RUN mkdir /out/data
 

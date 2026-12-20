@@ -234,3 +234,16 @@ func BenchmarkAllCold(b *testing.B) {
 		_ = All[Charger](s)
 	}
 }
+
+// Two components under one name must not make Of and First disagree: the first
+// registered wins for both.
+func TestOfKeepsTheFirstOfTwoComponentsWithOneName(t *testing.T) {
+	s := New([]component{chargerOnly{base{"dup"}}, chargerMeter{base{"dup"}}}, component.Name)
+
+	if _, ok := Of[Charger](s, "dup").(chargerOnly); !ok {
+		t.Errorf("Of[Charger](dup) = %T, want the first registered", Of[Charger](s, "dup"))
+	}
+	if _, ok := ByName[Charger](s)["dup"].(chargerOnly); !ok {
+		t.Errorf("ByName[Charger][dup] = %T, want the first registered", ByName[Charger](s)["dup"])
+	}
+}

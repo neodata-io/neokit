@@ -26,6 +26,10 @@ import (
 	"github.com/neodata-io/neokit/config"
 )
 
+// Set at link time by the Dockerfile's -ldflags -X; blank in a plain go build,
+// where buildinfo reads the commit from the VCS stamp instead.
+var version, commit string
+
 // Config is the service's settings: neokit's generic ones, and its own beside
 // them in the same struct, so there is one parse and one error path.
 type Config struct {

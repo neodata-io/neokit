@@ -191,3 +191,22 @@ func TestEmptyLevelIsInfoWithoutAWarning(t *testing.T) {
 	assert.NotContains(t, out, "suppressed")
 	assert.Contains(t, out, "kept")
 }
+
+// LOG_FORMAT=JSON is a typo of intent, not a request for the console: a JSON
+// pipeline would stop parsing with no line saying why.
+func TestFormatIsReadWithoutRegardToCaseOrSpace(t *testing.T) {
+	out := captureSetup(t, "info", " JSON ", func() { slog.Info("kept") })
+
+	require.NotNil(t, find(records(t, out), "kept"), "want JSON lines: %s", out)
+}
+
+// An unknown format falls back to the auto choice (JSON on a pipe) and says so,
+// as an unknown level does.
+func TestUnknownFormatWarnsAndFallsBackToAuto(t *testing.T) {
+	out := captureSetup(t, "info", "jsno", func() {})
+
+	rec := find(records(t, out), "invalid LOG_FORMAT, defaulting to auto")
+	require.NotNil(t, rec, "want a structured warning: %s", out)
+	assert.Equal(t, "jsno", rec["value"])
+	assert.Equal(t, "json", find(records(t, out), "logging configured")["format"])
+}

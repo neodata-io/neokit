@@ -1,19 +1,21 @@
 // Package tracing wires OpenTelemetry distributed tracing for the HTTP server.
 //
-// It is opt-in: Init is a no-op unless an OTLP endpoint is configured. When
-// enabled it exports spans to an OTLP/HTTP collector (Tempo) and installs the
-// W3C Trace Context propagator so a `traceparent` header from a trusted upstream
-// proxy continues the same trace. The per-request Middleware opens one server span;
-// logx then stamps that span's trace_id/span_id onto every log line, which is
-// what lets Grafana jump Loki ⇄ Tempo ("logs to trace" and back).
+// Init always installs the W3C Trace Context propagator, so a `traceparent`
+// header from a trusted upstream proxy continues the same trace. It exports
+// spans to an OTLP/HTTP collector (Tempo) only when an OTLP endpoint is set.
+// The per-request Middleware opens one server span; logx then stamps that
+// span's trace_id/span_id onto every log line, which is what lets Grafana jump
+// Loki ⇄ Tempo ("logs to trace" and back).
 package tracing
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 
 	"go.opentelemetry.io/otel"
@@ -32,8 +34,7 @@ import (
 	"github.com/neodata-io/neokit/logx"
 )
 
-// The tracer is resolved from the global provider on each request, so the
-// Middleware follows whichever provider is installed, by Init or otherwise.
+// The instrumentation scope of the Middleware's spans.
 const scopeName = "github.com/neodata-io/neokit/tracing"
 
 // Config is the application-supplied identity for the traced service. Everything
@@ -64,10 +65,10 @@ func Init(ctx context.Context, cfg Config) (shutdown func(context.Context) error
 	// send it on to every upstream.
 	otel.SetTextMapPropagator(propagation.TraceContext{})
 
-	// Enablement gate: the same standard env var the SDK's exporter reads.
-	endpoint := os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+	// Enablement gate, read in the SDK's order so the log names the real target.
+	endpoint := os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
 	if endpoint == "" {
-		endpoint = os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+		endpoint = os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
 	}
 	if endpoint == "" {
 		return func(context.Context) error { return nil }, nil
@@ -83,32 +84,13 @@ func Init(ctx context.Context, cfg Config) (shutdown func(context.Context) error
 		return func(context.Context) error { return nil }, nil
 	}
 
-	// Include the standard detectors so the resource carries what Tempo/Grafana
-	// expect: WithFromEnv honors OTEL_SERVICE_NAME / OTEL_RESOURCE_ATTRIBUTES (the
-	// env-driven ethos this package otherwise relies on), WithTelemetrySDK stamps
-	// telemetry.sdk.*. WithAttributes is last so the application-supplied service
-	// name wins over any env value.
-	res, err := resource.New(ctx,
-		resource.WithFromEnv(),
-		resource.WithTelemetrySDK(),
-		resource.WithAttributes(
-			semconv.ServiceName(cfg.ServiceName),
-			semconv.ServiceVersion(cfg.Version),
-		),
-	)
-	if err != nil {
-		// A partial resource (e.g. schema-URL conflict) is still usable.
-		res = resource.NewSchemaless(
-			semconv.ServiceName(cfg.ServiceName),
-			semconv.ServiceVersion(cfg.Version),
-		)
-	}
+	res := newResource(ctx, cfg)
 
 	// No WithSampler: the SDK's default sampler honors OTEL_TRACES_SAMPLER /
 	// OTEL_TRACES_SAMPLER_ARG (default parentbased_always_on), so sampling is
 	// tuned by standard env vars rather than a bespoke knob.
 	tp := sdktrace.NewTracerProvider(
-		sdktrace.WithBatcher(exp),
+		sdktrace.WithBatcher(exporter{SpanExporter: exp, log: log, host: hostOf(endpoint)}),
 		sdktrace.WithResource(res),
 	)
 	otel.SetTracerProvider(tp)
@@ -123,6 +105,33 @@ func hostOf(endpoint string) string {
 		return u.Host
 	}
 	return "(unparseable)"
+}
+
+// exporter logs a failed batch itself, redacted, at WARN. It reports success to
+// the SDK, whose default handler would log.Print the raw error: the full URL and
+// the collector's response body.
+type exporter struct {
+	sdktrace.SpanExporter
+	log  *slog.Logger
+	host string
+}
+
+func (e exporter) ExportSpans(ctx context.Context, spans []sdktrace.ReadOnlySpan) error {
+	if err := e.SpanExporter.ExportSpans(ctx, spans); err != nil {
+		e.log.Warn("traces export failed", "endpoint", e.host, "spans", len(spans), "error", redact(err))
+	}
+	return nil
+}
+
+var urlPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"']+`)
+
+// redact replaces every URL in err with its host and drops a response body.
+func redact(err error) string {
+	msg, _, _ := strings.Cut(err.Error(), " (body:")
+	return urlPattern.ReplaceAllStringFunc(msg, func(u string) string {
+		trimmed := strings.TrimRight(u, ":,;.)")
+		return hostOf(trimmed) + u[len(trimmed):]
+	})
 }
 
 // pristine is the global provider before anyone installs one. Spans started on
@@ -179,6 +188,9 @@ var propagated = [...]string{"traceparent", "tracestate"}
 // With no tracer provider installed it only forwards a trusted proxy's trace
 // context to the logs, and otherwise costs nothing.
 func Middleware() fiber.Handler {
+	// Resolved once: the SDK's Tracer takes a provider-wide lock. Before any
+	// provider is installed this is otel's delegate, which follows the first one.
+	tracer := otel.Tracer(scopeName)
 	return func(c fiber.Ctx) error {
 		parent, continued := upstream(c)
 		if off() {
@@ -193,7 +205,7 @@ func Middleware() fiber.Handler {
 
 		method := c.Method()
 		// Named by method alone for now: the route is not matched until c.Next().
-		ctx, span := otel.Tracer(scopeName).Start(parent, method,
+		ctx, span := tracer.Start(parent, method,
 			trace.WithSpanKind(trace.SpanKindServer),
 			// No url.path: a raw path can carry a token. http.route is set below.
 			trace.WithAttributes(attribute.String("http.request.method", method)),
@@ -222,16 +234,74 @@ func Middleware() fiber.Handler {
 		err := c.Next()
 
 		// A returned error is not rendered yet, so the response still says 200.
-		// fiberx's MetricsAndLogger knows the app's mapping and stamps that status.
 		if err != nil {
-			span.RecordError(err)
+			markError(span, err)
 			return err
 		}
 		status := c.Response().StatusCode()
-		span.SetAttributes(attribute.Int("http.response.status_code", status))
+		span.SetAttributes(attribute.Int(statusKey, status))
 		if status >= 500 {
 			span.SetStatus(codes.Error, "")
 		}
 		return nil
 	}
+}
+
+// markError records how a returned error will end the request. A status an inner
+// middleware stamped (fiberx's, from the app's mapping) wins; otherwise a
+// *fiber.Error carries its own, and any other error renders as a 500.
+func markError(span trace.Span, err error) {
+	status, stamped := stampedStatus(span)
+	if !stamped {
+		status = fiber.StatusInternalServerError
+		if fe, ok := errors.AsType[*fiber.Error](err); ok {
+			status = fe.Code
+			span.SetAttributes(attribute.Int(statusKey, status))
+		}
+		if status >= 500 {
+			span.SetStatus(codes.Error, "")
+		}
+	}
+	// A 4xx is the client's mistake, not an exception worth an event.
+	if status >= 500 {
+		span.RecordError(err)
+	}
+}
+
+const statusKey = "http.response.status_code"
+
+func stampedStatus(span trace.Span) (int, bool) {
+	ro, ok := span.(sdktrace.ReadOnlySpan)
+	if !ok {
+		return 0, false
+	}
+	for _, a := range ro.Attributes() {
+		if a.Key == statusKey {
+			return int(a.Value.AsInt64()), true
+		}
+	}
+	return 0, false
+}
+
+// newResource names the service for every span. Empty name and version are left
+// out so OTEL_SERVICE_NAME and OTEL_RESOURCE_ATTRIBUTES still apply.
+func newResource(ctx context.Context, cfg Config) *resource.Resource {
+	var attrs []attribute.KeyValue
+	if cfg.ServiceName != "" {
+		attrs = append(attrs, semconv.ServiceName(cfg.ServiceName))
+	}
+	if cfg.Version != "" {
+		attrs = append(attrs, semconv.ServiceVersion(cfg.Version))
+	}
+	// WithAttributes is last, so the application's name wins over the env's.
+	res, err := resource.New(ctx,
+		resource.WithFromEnv(),
+		resource.WithTelemetrySDK(),
+		resource.WithAttributes(attrs...),
+	)
+	if err != nil {
+		// A malformed OTEL_RESOURCE_ATTRIBUTES: keep at least the application's own.
+		res = resource.NewSchemaless(attrs...)
+	}
+	return res
 }
