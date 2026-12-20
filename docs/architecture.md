@@ -138,13 +138,13 @@ service can rely on in the next.
 | --- | --- | --- |
 | Response headers | `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, a CSP that allows nothing | `Options.Security` → `Headers` |
 | Cross-site writes | A browser's write from another origin is refused (`403 cross_origin`) unless the origin is in `CORS_ORIGINS` | `Options.Security` → `TrustedOrigins`, `AllowCrossOriginWrites` |
-| Host names | Only IP addresses, `localhost`, single labels and private suffixes are answered (`403 host_not_allowed`), which stops DNS rebinding | `ALLOWED_HOSTS`, `Options.Security` → `Hosts` |
+| Host names | Only IP addresses, `localhost`, single labels and private suffixes are answered (`403 host_not_allowed`), which stops DNS rebinding; behind a trusted proxy both `Host` and `X-Forwarded-Host` must pass | `ALLOWED_HOSTS`, `Options.Security` → `Hosts` |
 | Request bounds | 1 MiB body, 16 KB headers, 15 s to send a request, 120 s idle | `Options.Fiber` |
 | Error bodies | Public sentence and code only; panics recovered and logged with a stack | `a.Errors.Mapper` |
 | Client address | The connection's own peer; forwarded headers ignored | `TRUSTED_PROXIES` |
 | Cross-site reads | None: CORS allows no origin until `CORS_ORIGINS` names one | `CORS_ORIGINS` |
 | Logs and spans | Route templates only, never raw paths; a client's `X-Request-Id` kept only if short and plain | — |
-| Metrics | Route templates only; served to a direct scrape, refused through a trusted proxy or with a forwarding header unless `METRICS_TOKEN` is set | `METRICS_TOKEN` |
+| Metrics | Route templates only; served to a direct scrape by an allowed host name, refused through a trusted proxy or with a forwarding header unless `METRICS_TOKEN` is set | `METRICS_TOKEN` |
 | Outbound calls | `httpc` clients are bounded, retried, and can refuse internal addresses | `httpc.GuardedTransport` |
 
 The cross-site check is the one to understand rather than just leave on. It

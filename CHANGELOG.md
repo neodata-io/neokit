@@ -5,6 +5,19 @@ Changes a service built on neokit could notice. Releases are minor tags only
 
 ## Unreleased
 
+### Security
+
+- **`app`: without `METRICS_TOKEN`, `/metrics` answers only host names the
+  service can own.** The scrape is mounted above the host guard, so a
+  DNS-rebinding page could read it as a direct peer. A tokenless scrape by a
+  public name now needs that name in `ALLOWED_HOSTS`; with a token any name
+  still works.
+- **`fiberx.HostGuard` judges the `Host` header as well as `X-Forwarded-Host`.**
+  Behind `TRUSTED_PROXIES` only the forwarded name was checked, and a proxy that
+  does not overwrite that header (nginx by default) relays the client's own, so
+  `X-Forwarded-Host: localhost` admitted any name. A proxy that sends the
+  upstream a public name as `Host` now needs that name in `ALLOWED_HOSTS` too.
+
 ## v0.28.0 — 2026-12-18
 
 ### Changed

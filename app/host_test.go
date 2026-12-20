@@ -90,3 +90,48 @@ func TestTheLivenessProbeAnswersWhateverTheHost(t *testing.T) {
 		t.Errorf("status = %d, want 200", resp.StatusCode)
 	}
 }
+
+// The scrape is mounted above the host guard, and a rebinding page is a direct
+// peer with no forwarding header, so without a token the name is the only fence.
+func TestARebindingNameCannotReadMetricsWithoutAToken(t *testing.T) {
+	a := newAppWith(t, app.Options{})
+	resp := requestHost(t, a, app.MetricsPath, "evil.attacker.com")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("status = %d, want 403", resp.StatusCode)
+	}
+}
+
+// A page cannot know the token, so with one a scraper may use any name.
+func TestAMetricsTokenAdmitsAScrapeByAnyName(t *testing.T) {
+	a := newAppWith(t, app.Options{Base: config.Base{MetricsToken: "s3cr3t"}})
+	req := httptest.NewRequest(http.MethodGet, app.MetricsPath, nil)
+	req.Host = "metrics.cluster.example.dev"
+	req.Header.Set("Authorization", "Bearer s3cr3t")
+	resp, err := a.HTTP.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("Test: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("status = %d, want 200", resp.StatusCode)
+	}
+}
+
+// TRUSTED_PROXIES makes X-Forwarded-Host count, and a proxy may relay the
+// client's own: it must not turn a rebinding name into localhost.
+func TestAForwardedHostDoesNotAdmitARebindingName(t *testing.T) {
+	// 0.0.0.0 is the peer address of Fiber's in-memory test connection.
+	a := withHello(newAppWith(t, app.Options{Base: config.Base{TrustedProxies: []string{"0.0.0.0"}}}))
+	req := httptest.NewRequest(http.MethodGet, a.APIBase+"/hello", nil)
+	req.Host = "evil.attacker.com"
+	req.Header.Set("X-Forwarded-Host", "localhost")
+	resp, err := a.HTTP.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("Test: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("status = %d, want 403", resp.StatusCode)
+	}
+}

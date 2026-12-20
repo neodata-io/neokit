@@ -66,6 +66,8 @@ change between `v0.x.0` tags.
 | `slog.Error("…", "err", err)` | `slog.Error("…", logx.Err(err))` |
 | background work started by a request, logging without its request id | `logx.WithRequestID(a.Context(), logx.RequestID(c.Context()))` |
 | CSP or HSTS headers in your own middleware | `app.Options{Security: func(s *app.Security) {…}}` |
+| a Host allow-list, or your own check against DNS rebinding | nothing: `app` mounts `fiberx.HostGuard`. A public domain goes in `ALLOWED_HOSTS`, names kept in a database in `Hosts.Dynamic` through the same `Security` hook |
+| a guard or a generated token in front of `/metrics` | `METRICS_TOKEN`; without it only a direct scrape by an allowed host name is answered |
 | a `/readyz` handler | a `health.Registry` with `Register`, mounted via `ReadyHandler` |
 | a webhook, ntfy or Apprise call | `notify.NewWebhook`, `notify.NewNtfy`, `notify.NewApprise`; `notify.Multi` to fan out |
 | login, sessions, cookies | `oidcauth.New(oidcauth.Config{…})`, `session.NewSQLite(db)`, `a.Login(fiberauth.Options{…})`; `gate.RequireOwner()`, `gate.RequireAuth()` |

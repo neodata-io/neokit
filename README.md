@@ -116,7 +116,8 @@ so a metric you add anywhere shows up on both without being touched again.
 
 **Without `METRICS_TOKEN` the endpoint answers only direct scrapes**, which is
 fine on a private network; a request from a proxy in `TRUSTED_PROXIES`, or one
-carrying a forwarding header such as `X-Forwarded-For`, gets 403. A proxy that
+carrying a forwarding header such as `X-Forwarded-For`, gets 403, and so does
+one by a host name `ALLOWED_HOSTS` would refuse. A proxy that
 adds no such header cannot be told from a direct scrape, so behind one set the
 token. Set `METRICS_TOKEN` and it requires `Authorization: Bearer …` — the
 same header Prometheus sends from `authorization:` in a scrape config —
@@ -186,7 +187,8 @@ one that ships without them.
   address, `localhost`, a single label or a private suffix (`.lan`, `.local`,
   `.home.arpa`, `.internal`, `.ts.net`, …) answers `403 host_not_allowed`
   unless `ALLOWED_HOSTS` names it. A service reached by a public domain sets
-  `ALLOWED_HOSTS=app.example.com`.
+  `ALLOWED_HOSTS=app.example.com`. Behind `TRUSTED_PROXIES` both `Host` and
+  `X-Forwarded-Host` must pass, so have the proxy set them rather than relay them.
 - **Bounded requests**: 1 MiB bodies, 16 KB of headers, a deadline for sending
   one.
 - **Errors say nothing they should not**: a public sentence and a stable code;

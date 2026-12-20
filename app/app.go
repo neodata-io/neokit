@@ -501,8 +501,16 @@ func (a *App) newFiber(o Options, scrape http.Handler) *fiber.App {
 	// the middleware below, every scrape would add a data point about the act of
 	// collecting data points, and at a 15-second interval that self-observation
 	// is a visible fraction of the traffic on an otherwise idle service.
+	hosts := fiberx.HostGuard(sec.Hosts)
 	if scrape != nil {
-		f.Get(MetricsPath, bearerGuard(o.Base.MetricsToken), adaptor.HTTPHandler(scrape))
+		guard := bearerGuard(o.Base.MetricsToken)
+		if o.Base.MetricsToken == "" {
+			// The host guard is mounted below this route, and a DNS-rebinding page
+			// is a direct peer too. With a token the page cannot scrape anyway.
+			f.Get(MetricsPath, hosts, guard, adaptor.HTTPHandler(scrape))
+		} else {
+			f.Get(MetricsPath, guard, adaptor.HTTPHandler(scrape))
+		}
 	}
 
 	f.Use(requestID())
@@ -515,7 +523,7 @@ func (a *App) newFiber(o Options, scrape http.Handler) *fiber.App {
 	f.Use(sec.Headers.Middleware())
 	// Before anything can answer: a name the service cannot own is a rebinding
 	// page, and the cross-origin guard below cannot see it.
-	f.Use(fiberx.HostGuard(sec.Hosts))
+	f.Use(hosts)
 	// Compress everything except Server-Sent Events: a compressor buffers the
 	// writes an event stream exists to flush immediately. EventSource always
 	// sends this Accept header, so keying off it leaves SSE uncompressed wherever

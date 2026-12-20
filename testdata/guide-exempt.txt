@@ -93,7 +93,6 @@ fiberx.ErrCrossOrigin
 fiberx.ErrHostNotAllowed
 fiberx.Errors
 fiberx.FieldError
-fiberx.HostGuard
 fiberx.HostGuardOptions
 fiberx.IfMatchVersion
 fiberx.NewErrors

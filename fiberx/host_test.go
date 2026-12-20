@@ -26,6 +26,25 @@ func hostStatus(t *testing.T, h fiber.Handler, host string) int {
 	return resp.StatusCode
 }
 
+// forwardedStatus is hostStatus behind a trusted proxy that relays X-Forwarded-Host.
+func forwardedStatus(t *testing.T, h fiber.Handler, host, forwarded string) int {
+	t.Helper()
+	app := fiber.New(fiber.Config{
+		ErrorHandler: NewErrors(nil).Render,
+		TrustProxy:   true,
+		// 0.0.0.0 is the peer address of Fiber's in-memory test connection.
+		TrustProxyConfig: fiber.TrustProxyConfig{Proxies: []string{"0.0.0.0"}},
+	})
+	app.Use(h)
+	app.Get("/", func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusNoContent) })
+	req := httptest.NewRequest(fiber.MethodGet, "/", nil)
+	req.Host = host
+	req.Header.Set(fiber.HeaderXForwardedHost, forwarded)
+	resp, err := app.Test(req)
+	require.NoError(t, err)
+	return resp.StatusCode
+}
+
 func quietGuard(o HostGuardOptions) fiber.Handler {
 	o.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	return HostGuard(o)
@@ -36,6 +55,25 @@ func quietGuard(o HostGuardOptions) fiber.Handler {
 func TestARebindingNameIsRefused(t *testing.T) {
 	for _, host := range []string{"evil.attacker.com", "evil.attacker.com:8080", "EVIL.attacker.com."} {
 		assert.Equal(t, fiber.StatusForbidden, hostStatus(t, quietGuard(HostGuardOptions{}), host), host)
+	}
+}
+
+// A proxy relays the client's own X-Forwarded-Host unless told to overwrite it
+// (nginx does not), so that header must not vouch for the Host beside it.
+func TestAForwardedHostDoesNotVouchForTheHostTheConnectionCarried(t *testing.T) {
+	g := quietGuard(HostGuardOptions{Allowed: []string{"app.example.dev"}})
+	for _, tc := range []struct {
+		host, forwarded string
+		want            int
+	}{
+		{"evil.attacker.com", "localhost", fiber.StatusForbidden},
+		{"evil.attacker.com", "app.example.dev", fiber.StatusForbidden},
+		{"10.0.0.5:8080", "evil.attacker.com", fiber.StatusForbidden},
+		// What an honest proxy sends: the upstream's address, or the public name twice.
+		{"10.0.0.5:8080", "app.example.dev", fiber.StatusNoContent},
+		{"app.example.dev", "app.example.dev", fiber.StatusNoContent},
+	} {
+		assert.Equal(t, tc.want, forwardedStatus(t, g, tc.host, tc.forwarded), "Host %s, forwarded %s", tc.host, tc.forwarded)
 	}
 }
 
