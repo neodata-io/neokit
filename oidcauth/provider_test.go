@@ -11,7 +11,10 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/neodata-io/neokit/httpc"
 )
@@ -711,5 +714,117 @@ func TestDiscoveryIsRaceFree(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Errorf("concurrent AuthorizeURL: %v", err)
 		}
+	}
+}
+
+// discoveryServer answers discovery with status after first receiving from gate
+// (nil means at once), and counts the requests.
+func discoveryServer(t *testing.T, status int, gate <-chan struct{}) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var hits atomic.Int32
+	i := newIDP()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "openid-configuration") {
+			hits.Add(1)
+			if gate != nil {
+				<-gate
+			}
+			if status != http.StatusOK {
+				http.Error(w, "down", status)
+				return
+			}
+		}
+		i.handler(t).ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &hits
+}
+
+// Logins that arrive while discovery is failing share the one attempt in
+// flight, rather than each paying the provider's timeout in turn.
+func TestLoginsDuringAFailingDiscoveryShareOneAttempt(t *testing.T) {
+	gate := make(chan struct{})
+	srv, hits := discoveryServer(t, http.StatusNotFound, gate)
+	p, _ := New(Config{Issuer: srv.URL, ClientID: "app", ClientSecret: "s", BaseURL: "https://a.test"})
+
+	var wg sync.WaitGroup
+	for range 5 {
+		wg.Go(func() {
+			if _, err := p.AuthorizeURL(t.Context(), "s", "n", "v"); err == nil {
+				t.Error("AuthorizeURL succeeded against a failing discovery")
+			}
+		})
+	}
+	time.Sleep(100 * time.Millisecond) // let all five reach discovery
+	close(gate)
+	wg.Wait()
+	if n := hits.Load(); n != 1 {
+		t.Errorf("discovery fetched %d times, want 1", n)
+	}
+}
+
+// A failure is remembered briefly, so a down provider costs one request per
+// few seconds instead of one per login, and is tried again after.
+func TestAFailedDiscoveryIsRememberedBriefly(t *testing.T) {
+	srv, hits := discoveryServer(t, http.StatusNotFound, nil)
+	p, _ := New(Config{Issuer: srv.URL, ClientID: "app", ClientSecret: "s", BaseURL: "https://a.test"})
+	now := time.Now()
+	p.now = func() time.Time { return now }
+
+	for range 3 {
+		if _, err := p.AuthorizeURL(t.Context(), "s", "n", "v"); !errors.Is(err, ErrDiscoveryFailed) {
+			t.Fatalf("err = %v, want ErrDiscoveryFailed", err)
+		}
+	}
+	if n := hits.Load(); n != 1 {
+		t.Errorf("discovery fetched %d times within the window, want 1", n)
+	}
+
+	now = now.Add(discoveryRetryAfter)
+	_, _ = p.AuthorizeURL(t.Context(), "s", "n", "v")
+	if n := hits.Load(); n != 2 {
+		t.Errorf("discovery fetched %d times after the window, want 2", n)
+	}
+}
+
+// A caller waiting on someone else's discovery stops at its own deadline.
+func TestAWaitingLoginGivesUpWithItsOwnContext(t *testing.T) {
+	gate := make(chan struct{})
+	srv, _ := discoveryServer(t, http.StatusOK, gate)
+	defer close(gate)
+	p, _ := New(Config{Issuer: srv.URL, ClientID: "app", ClientSecret: "s", BaseURL: "https://a.test"})
+
+	go func() { _, _ = p.AuthorizeURL(context.WithoutCancel(t.Context()), "s", "n", "v") }()
+	time.Sleep(50 * time.Millisecond) // the first caller is now fetching
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := p.EndSessionURL(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want the caller's own deadline", err)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("waited %s behind another caller's discovery", took)
+	}
+}
+
+// A caller that gave up is not the provider failing: the next login tries again.
+func TestAGivenUpDiscoveryIsNotRememberedAsAFailure(t *testing.T) {
+	gate := make(chan struct{})
+	srv, hits := discoveryServer(t, http.StatusOK, gate)
+	p, _ := New(Config{Issuer: srv.URL, ClientID: "app", ClientSecret: "s", BaseURL: "https://a.test"})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := p.AuthorizeURL(ctx, "s", "n", "v"); err == nil {
+		t.Fatal("want the first call to give up")
+	}
+	close(gate)
+	if _, err := p.AuthorizeURL(t.Context(), "s", "n", "v"); err != nil {
+		t.Fatalf("second call: %v, want a fresh attempt", err)
+	}
+	if n := hits.Load(); n != 2 {
+		t.Errorf("discovery fetched %d times, want 2", n)
 	}
 }

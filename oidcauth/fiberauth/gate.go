@@ -84,9 +84,9 @@ import (
 // the identity provider.
 const DefaultRateLimit = 30
 
-// DefaultTokenMaxAge is how long a token may live when [Options.TokenMaxAge]
-// is unset: the session cap, since a token keeps its maker's groups until it
-// expires and so must not outlast their revocation longer than a session does.
+// DefaultTokenMaxAge is how long after its maker signed in a token may live when
+// [Options.TokenMaxAge] is unset: the session cap, since a token keeps that
+// sign-in's groups and so must not outlast their revocation longer than a session does.
 const DefaultTokenMaxAge = 30 * 24 * time.Hour
 
 // handshakeTTL bounds how long a login may sit half-finished.
@@ -169,11 +169,12 @@ type Options struct {
 	// is no longer recognised as this application's, and is passed over.
 	TokenPrefix string
 
-	// TokenMaxAge is the longest a token may live. A request may ask for less;
-	// one that asks for more, or for nothing, gets this. Zero means
-	// [DefaultTokenMaxAge]. A token keeps the groups it was made with until it
-	// expires, so raising this is how long someone removed at the provider keeps
-	// their rights through it; negative means no expiry, and so for good.
+	// TokenMaxAge is the longest a token may live, counted from the sign-in whose
+	// groups it copies. A request may ask for less; one that asks for more, or for
+	// nothing, gets this, and a sign-in older than this makes no token (403
+	// sign_in_again). Zero means [DefaultTokenMaxAge]. Raising it is how long
+	// someone removed at the provider keeps their rights through a token; negative
+	// means no expiry, and so for good.
 	TokenMaxAge time.Duration
 
 	// Log receives the gate's diagnostics. Nil means slog.Default().

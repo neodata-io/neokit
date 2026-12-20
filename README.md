@@ -278,8 +278,10 @@ routes that manage tokens:
 
 A token is 256 random bits behind your prefix; only its SHA-256 is stored. It
 acts as its maker, with ownership re-derived on every request from the groups
-they had when they made it; a removal at the provider reaches a token only when
-it expires, which is why `TokenMaxAge` defaults to the 30-day session cap. It
+they had when they signed in; a removal at the provider reaches a token only when
+it expires. So a token ends at most `TokenMaxAge` (by default the 30-day session
+cap) after that sign-in, and a sign-in older than that makes none
+(`403 sign_in_again`). It
 belongs to the login it was made under — point the service at another identity provider
 and every token is retired by that alone. A token that cannot be matched
 answers 401 even on an open route, rather than carrying on as nobody.

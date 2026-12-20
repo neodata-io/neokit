@@ -14,6 +14,10 @@ import (
 // well-known key — [WithIdentity] is the deliberate, documented exception.
 const localIdentityKey = "neokit_oidc_identity"
 
+// signedInKey holds when the request's session signed in: a token minted from it
+// copies that sign-in's groups, so its lifetime counts from then.
+type signedInKey struct{}
+
 // ResolveIdentity recognises the signed-in user from the session cookie and
 // stashes the identity for [Gate.RequireOwner], [Gate.Whoami] and handlers.
 //
@@ -86,6 +90,7 @@ func (g *Gate) resolveSession(c fiber.Ctx, provider *oidcauth.Provider) *oidcaut
 		}
 	}
 
+	c.Locals(signedInKey{}, sess.CreatedAt)
 	id := sess.Identity()
 	// Ownership is re-derived from the groups under the owner group configured
 	// *now*, not read from the flag stored at sign-in. The stored flag reflects
