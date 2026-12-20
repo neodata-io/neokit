@@ -15,10 +15,10 @@
 //   - it belongs to the login it was made under (Issuer), so pointing the
 //     application at another identity provider retires every token at once.
 //
-// Like [github.com/neodata-io/neokit/session], it imports only the standard
-// library. [github.com/neodata-io/neokit/oidcauth/fiberauth] is what recognises
-// a token on a request and mounts the routes that manage them; this package is
-// what both of those are written against.
+// Like [github.com/neodata-io/neokit/session], it imports no third-party code.
+// [github.com/neodata-io/neokit/oidcauth/fiberauth] is what recognises a token
+// on a request and mounts the routes that manage them; this package is what
+// both of those are written against.
 package apitoken
 
 import (
@@ -34,7 +34,7 @@ const (
 	// quota: nobody needs more, and a script gone wrong stops here.
 	DefaultMaxPerSubject = 25
 
-	// NameMaxLen is the longest name a token can carry, in bytes.
+	// NameMaxLen is the longest name a token can carry, in characters.
 	NameMaxLen = 64
 
 	// DefaultTouchInterval is how often a token's last use is written down. A
@@ -72,7 +72,7 @@ type Token struct {
 // Identity is who a request presenting this token acts as. Owner stays false:
 // only the caller knows the owner group in force.
 func (t Token) Identity() session.Identity {
-	return session.Identity{Subject: t.Subject, Name: t.DisplayName, Email: t.Email, Groups: t.Groups}
+	return session.Identity{Issuer: t.Issuer, Subject: t.Subject, Name: t.DisplayName, Email: t.Email, Groups: t.Groups}
 }
 
 // Live reports whether the token still counts at now. A token expiring exactly

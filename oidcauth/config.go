@@ -32,7 +32,10 @@
 package oidcauth
 
 import (
+	"fmt"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -42,7 +45,8 @@ import (
 // and is what [Config.OwnerGroup] reads.
 //
 // A provider that does not know the groups scope may reject the whole request —
-// override [Config.Scopes] there.
+// override [Config.Scopes] there. [Config.Normalize] copies it, so editing one
+// config's scopes leaves it alone.
 var DefaultScopes = []string{"openid", "profile", "email", "groups"}
 
 // Defaults for the paths and claim names, all overridable on [Config].
@@ -83,7 +87,7 @@ type Config struct {
 	BaseURL string
 
 	// OwnerGroup gates administrative access: an identity is [Identity.Owner]
-	// when it is a member of this group (compared case-insensitively).
+	// when it is a member of this group (ignoring ASCII case, not Unicode case).
 	//
 	// Blank means **nobody is an owner**, so a forgotten setting cannot hand
 	// every account at a shared provider administrative access.
@@ -127,13 +131,44 @@ func (c *Config) Normalize() {
 	c.OwnerGroup = strings.TrimSpace(c.OwnerGroup)
 
 	if len(c.Scopes) == 0 {
-		c.Scopes = DefaultScopes
+		c.Scopes = slices.Clone(DefaultScopes)
 	}
 	if c.GroupsClaim = strings.TrimSpace(c.GroupsClaim); c.GroupsClaim == "" {
 		c.GroupsClaim = DefaultGroupsClaim
 	}
 	c.CallbackPath = normalizePath(c.CallbackPath, DefaultCallbackPath)
 	c.PostLogoutPath = normalizePath(c.PostLogoutPath, DefaultPostLogoutPath)
+}
+
+// String prints the config without the client secret.
+func (c Config) String() string { return fmt.Sprintf("%+v", redactedConfig(c.redacted())) }
+
+// GoString covers %#v, which bypasses String.
+func (c Config) GoString() string {
+	return "oidcauth.Config" + strings.TrimPrefix(fmt.Sprintf("%#v", redactedConfig(c.redacted())), "oidcauth.redactedConfig")
+}
+
+// LogValue implements [slog.LogValuer], omitting the client secret.
+func (c Config) LogValue() slog.Value {
+	r := c.redacted()
+	return slog.GroupValue(
+		slog.String("issuer", r.Issuer), slog.String("client_id", r.ClientID),
+		slog.String("client_secret", r.ClientSecret), slog.String("base_url", r.BaseURL),
+		slog.String("owner_group", r.OwnerGroup), slog.Any("scopes", r.Scopes),
+		slog.String("groups_claim", r.GroupsClaim), slog.String("callback_path", r.CallbackPath),
+		slog.String("post_logout_path", r.PostLogoutPath),
+	)
+}
+
+// redactedConfig has Config's fields and none of its methods, so formatting it
+// does not recurse into String.
+type redactedConfig Config
+
+func (c Config) redacted() Config {
+	if c.ClientSecret != "" {
+		c.ClientSecret = "[REDACTED]"
+	}
+	return c
 }
 
 // normalizePath fills a blank path with its default and guarantees a leading

@@ -1,6 +1,9 @@
 package fiberauth
 
 import (
+	"strings"
+	"time"
+
 	"github.com/gofiber/fiber/v3"
 
 	"github.com/neodata-io/neokit/fiberx"
@@ -9,21 +12,24 @@ import (
 	"github.com/neodata-io/neokit/session"
 )
 
-// localIdentityKey stashes the resolved *oidcauth.Identity on the request. It is
-// unexported so nothing outside this package can forge one by writing to a
-// well-known key — [WithIdentity] is the deliberate, documented exception.
-const localIdentityKey = "neokit_oidc_identity"
+// identityKey holds the resolved *oidcauth.Identity. An unexported type, so no
+// other package can write an entry the gate reads; [WithIdentity] is for tests.
+type identityKey struct{}
 
 // signedInKey holds when the request's session signed in: a token minted from it
 // copies that sign-in's groups, so its lifetime counts from then.
 type signedInKey struct{}
 
+// errSessionLookup answers a request whose session cookie could not be checked:
+// not knowing is not anonymous, as for a token.
+var errSessionLookup = fiber.NewError(fiber.StatusServiceUnavailable, "could not check the session")
+
 // ResolveIdentity recognises the signed-in user from the session cookie and
 // stashes the identity for [Gate.RequireOwner], [Gate.Whoami] and handlers.
 //
-// It never blocks a request — enforcement is a guard's job, and a global
-// middleware that rejected would have to know which routes are public. Mount it
-// once, before your routes.
+// It never refuses a request for want of a session — enforcement is a guard's
+// job. A cookie whose session the store cannot look up answers 503, except on
+// logout, which must still sign the browser out. Mount it once, before your routes.
 //
 // When no login is configured it returns immediately: no cookie is read, the
 // session store is not touched, and nothing is allocated. That is the "no cost
@@ -34,32 +40,44 @@ func (g *Gate) ResolveIdentity() fiber.Handler {
 		if provider == nil {
 			return c.Next()
 		}
-		// The cookie's name depends on the deployment scheme, and the provider is
-		// what knows the scheme — the same source the callback used when it wrote
-		// the cookie, so the two can never disagree.
-		if id := g.resolveSession(c, provider); id != nil {
-			c.Locals(localIdentityKey, id)
+		secure := provider.CookieSecure()
+		id, renew, err := g.resolveSession(c, provider, secure)
+		if err != nil && !g.isLogout(c) {
+			return errSessionLookup
 		}
-		return c.Next()
+		if id != nil {
+			c.Locals(identityKey{}, id)
+		}
+		err = c.Next()
+		if renew != nil {
+			g.renewSession(c, renew, secure)
+		}
+		return err
 	}
 }
 
-// resolveSession turns the session cookie into an identity, rolling the session
-// forward when it has not been touched recently. It returns nil for an absent,
-// unknown, or expired cookie.
-func (g *Gate) resolveSession(c fiber.Ctx, provider *oidcauth.Provider) *oidcauth.Identity {
-	token := c.Cookies(g.sessionCookieName(provider.CookieSecure()))
+// renewal is a session due to be rolled forward once the response is known.
+type renewal struct {
+	id, token string
+	createdAt time.Time
+}
+
+// resolveSession turns the session cookie into an identity. It returns nil for
+// an absent, unknown, or expired cookie, and a renewal when the session has not
+// been touched recently.
+func (g *Gate) resolveSession(c fiber.Ctx, provider *oidcauth.Provider, secure bool) (*oidcauth.Identity, *renewal, error) {
+	token := c.Cookies(g.sessionCookieName(secure))
 	if token == "" || g.sessions == nil {
-		return nil // the overwhelmingly common path: no cookie, no database read
+		return nil, nil, nil // the overwhelmingly common path: no cookie, no database read
 	}
 	ctx := c.Context()
 	sess, ok, err := g.sessions.SessionByToken(ctx, session.HashToken(token))
 	if err != nil {
-		g.logger().WarnContext(ctx, "session lookup failed", logx.Err(err))
-		return nil
+		g.logger().ErrorContext(ctx, "session lookup failed", logx.Err(err))
+		return nil, nil, err
 	}
 	if !ok {
-		return nil
+		return nil, nil, nil
 	}
 
 	now := g.now().UTC()
@@ -69,29 +87,22 @@ func (g *Gate) resolveSession(c fiber.Ctx, provider *oidcauth.Provider) *oidcaut
 	// would otherwise silently authenticate an expired session, and nothing in
 	// this middleware's own tests would notice.
 	if !g.policy.Live(sess, now) {
-		return nil
+		return nil, nil, nil
 	}
 	// A session made under another identity provider is not this login's. An
 	// empty issuer is a row from before it was recorded, and runs out on its own.
 	if sess.Issuer != "" && sess.Issuer != provider.Issuer() {
-		return nil
+		return nil, nil, nil
 	}
+	var renew *renewal
 	if g.policy.NeedsTouch(sess, now) {
-		// ExpiryFor clamps the sliding renewal to the absolute cap, which is what
-		// lets a sweeper collect the row on schedule instead of it sitting
-		// unreachable — rejected at read time but never expired — forever.
-		expires := g.policy.ExpiryFor(sess.CreatedAt, now)
-		if err := g.sessions.TouchSession(ctx, sess.ID, now, expires); err != nil {
-			// Freshness is not worth failing a request the user is entitled to.
-			g.logger().WarnContext(ctx, "session touch failed", logx.Err(err))
-		} else {
-			// The browser keeps the cookie only until its own Expires, so it moves too.
-			g.setSessionCookie(c, token, expires, provider.CookieSecure())
-		}
+		// The token outlives this handler, so it is copied out of Fiber's buffer.
+		renew = &renewal{id: sess.ID, token: strings.Clone(token), createdAt: sess.CreatedAt}
 	}
 
 	c.Locals(signedInKey{}, sess.CreatedAt)
 	id := sess.Identity()
+	id.Issuer = provider.Issuer() // also for a row from before the issuer was recorded
 	// Ownership is re-derived from the groups under the owner group configured
 	// *now*, not read from the flag stored at sign-in. The stored flag reflects
 	// the rule of the day the session was minted: tightening the owner group
@@ -100,7 +111,49 @@ func (g *Gate) resolveSession(c fiber.Ctx, provider *oidcauth.Provider) *oidcaut
 	// The groups themselves are still the sign-in snapshot — a change at the
 	// provider takes effect on the next login, as with any OIDC relying party.
 	id.Owner = provider.IsOwner(id.Groups)
-	return &id
+	return &id, renew, nil
+}
+
+// renewSession rolls a session forward after the route ran. It skips a response
+// that set the cookie itself (sign-in, logout) or that a shared cache may store,
+// which would replay the token to others; the next request renews instead.
+func (g *Gate) renewSession(c fiber.Ctx, r *renewal, secure bool) {
+	if len(c.Response().Header.PeekCookie(g.sessionCookieName(secure))) > 0 ||
+		sharedCacheable(c.GetRespHeader(fiber.HeaderCacheControl)) {
+		return
+	}
+	ctx := c.Context()
+	now := g.now().UTC()
+	// ExpiryFor clamps the sliding renewal to the absolute cap, which is what
+	// lets a sweeper collect the row on schedule instead of it sitting
+	// unreachable — rejected at read time but never expired — forever.
+	expires := g.policy.ExpiryFor(r.createdAt, now)
+	if err := g.sessions.TouchSession(ctx, r.id, now, expires); err != nil {
+		// Freshness is not worth failing a request the user is entitled to.
+		g.logger().WarnContext(ctx, "session touch failed", logx.Err(err))
+		return
+	}
+	// The browser keeps the cookie only until its own Expires, so it moves too.
+	g.setSessionCookie(c, r.token, expires, secure)
+}
+
+// sharedCacheable reports whether Cache-Control lets a shared cache store the
+// response: "public" or "s-maxage".
+func sharedCacheable(cc string) bool {
+	for d := range strings.SplitSeq(cc, ",") {
+		name, _, _ := strings.Cut(strings.TrimSpace(d), "=")
+		if strings.EqualFold(name, "public") || strings.EqualFold(name, "s-maxage") {
+			return true
+		}
+	}
+	return false
+}
+
+// isLogout reports whether the request is for the logout route, which Fiber
+// matches case-insensitively and with or without a trailing slash.
+func (g *Gate) isLogout(c fiber.Ctx) bool {
+	return c.Method() == fiber.MethodPost &&
+		strings.EqualFold(strings.TrimSuffix(c.Path(), "/"), g.LogoutPath())
 }
 
 // errLoginNotConfigured answers a guard on a gate with [Options.Required] while
@@ -180,24 +233,19 @@ func (g *Gate) requireConfigured() fiber.Handler {
 // IdentityFrom returns the identity resolved for this request, or (nil, false)
 // when the request is unauthenticated or no login is configured.
 func IdentityFrom(c fiber.Ctx) (*oidcauth.Identity, bool) {
-	if v, ok := c.Locals(localIdentityKey).(*oidcauth.Identity); ok && v != nil {
+	if v, ok := c.Locals(identityKey{}).(*oidcauth.Identity); ok && v != nil {
 		return v, true
 	}
 	return nil, false
 }
 
 // WithIdentity attaches an identity to a request, the counterpart to
-// [IdentityFrom].
-//
-// [Gate.ResolveIdentity] is the production caller. This is exported for tests:
-// the identity lives under a key private to this package, so a handler in
-// another package has no way to stand in for the middleware — and the
-// alternative, wiring a real session store and provider into every such test,
-// exercises this package's plumbing over and over instead of the handler under
-// test.
+// [IdentityFrom]. It is for tests: a handler test in another package has no
+// other way to stand in for [Gate.ResolveIdentity]. Production code that calls
+// it bypasses the session check.
 func WithIdentity(c fiber.Ctx, id *oidcauth.Identity) {
 	if id == nil {
 		return
 	}
-	c.Locals(localIdentityKey, id)
+	c.Locals(identityKey{}, id)
 }

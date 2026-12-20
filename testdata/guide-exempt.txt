@@ -185,7 +185,6 @@ oidcauth.DefaultScopes
 oidcauth.ErrClientRejected
 oidcauth.ErrCodeRejected
 oidcauth.ErrDiscoveryFailed
-oidcauth.ErrNotConfigured
 oidcauth.ErrTokenEndpointUnreachable
 oidcauth.ErrTokenInvalid
 oidcauth.ErrUnresolved

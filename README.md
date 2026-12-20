@@ -246,8 +246,13 @@ not start a service open. A service
 that must never run open sets `Required: true`: with no login configured its
 guards answer 503 instead of passing everyone through.
 
+Signing in again ends the session the browser held, and one person keeps at
+most 50 sessions under one login; past that, the oldest ends. A session cookie
+the store cannot look up answers 503, not anonymous.
+
 The expired-session sweep comes with it: a store that can prune in one statement
-is swept daily for as long as the app runs. Building the gate directly with
+is swept daily for as long as the app runs, and expired API tokens go in the
+same sweep. Building the gate directly with
 `fiberauth.New(a.App, …)` skips only that step — start it yourself with
 `safe.Go(a.Context(), "session sweep", func() { gate.Run(a.Context()) })`.
 

@@ -508,3 +508,26 @@ func TestExpiredTokensDoNotCountTowardTheLimit(t *testing.T) {
 
 	create(t, store, aToken("new"))
 }
+
+// A sub is unique only per issuer, so the identity a token acts as names both.
+func TestATokensIdentityNamesItsIssuer(t *testing.T) {
+	id := aToken("t1").Identity()
+	if id.Issuer != "https://id.example.com" || id.Subject != "u-1" {
+		t.Errorf("identity = %+v, want the token's issuer and subject", id)
+	}
+}
+
+// The name limit counts characters, as a screen shows them, not bytes.
+func TestTheNameLimitCountsCharacters(t *testing.T) {
+	store := newStore(t, apitoken.SQLiteOptions{})
+	fits := aToken("fits")
+	fits.Name = strings.Repeat("é", apitoken.NameMaxLen) // twice as many bytes
+	if err := store.CreateToken(t.Context(), fits, "hash-fits"); err != nil {
+		t.Errorf("a name of NameMaxLen characters was refused: %v", err)
+	}
+	long := aToken("long")
+	long.Name = strings.Repeat("a", apitoken.NameMaxLen+1)
+	if err := store.CreateToken(t.Context(), long, "hash-long"); err == nil {
+		t.Error("a name one character over NameMaxLen was stored")
+	}
+}
