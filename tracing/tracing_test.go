@@ -172,8 +172,29 @@ func TestTraceparentFromATrustedProxyIsContinued(t *testing.T) {
 	if !span.Parent().IsRemote() {
 		t.Error("span parent is not the remote span the proxy named")
 	}
-	if baggage != "k=v" {
-		t.Errorf("baggage = %q, want k=v", baggage)
+	// A proxy relays the client's baggage as it came, and httpc would send it on
+	// to every upstream; nothing in neokit reads it.
+	if baggage != "" {
+		t.Errorf("baggage = %q, want none: it is the client's, relayed", baggage)
+	}
+}
+
+// A proxy relays the client's traceparent unless told to overwrite it, so its
+// "not sampled" flag must not let a client switch off its own spans.
+func TestARelayedNotSampledFlagDoesNotHideTheRequest(t *testing.T) {
+	noEndpoint(t)
+	rec := record(t)
+	f := newServer(true)
+	f.Get("/x", func(fiber.Ctx) error { return nil })
+
+	get(t, f, "/x", map[string]string{"traceparent": "00-" + clientTraceID + "-b7ad6b7169203331-00"})
+
+	ended := rec.Ended()
+	if len(ended) != 1 {
+		t.Fatalf("recorded %d spans, want 1", len(ended))
+	}
+	if !ended[0].SpanContext().IsSampled() {
+		t.Error("span is not sampled")
 	}
 }
 

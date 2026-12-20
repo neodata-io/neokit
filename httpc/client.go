@@ -100,9 +100,9 @@ const tokenRefreshMargin = time.Minute
 
 // NewCachingTokenSource adapts a [LoginFunc] into a [TokenSource] that caches
 // the token and re-runs login only when it is missing, near expiry, or after a
-// forced refresh (the post-401 retry). It serializes callers so login runs at
-// most once per refresh, and owns all token state — a caller supplies just its
-// auth call. Use it instead of hand-rolling the mutex + expiry bookkeeping.
+// forced refresh (the post-401 retry). Callers share one login at a time, each
+// waiting up to its own deadline. It owns all token state — a caller supplies
+// just its auth call. Use it instead of hand-rolling the mutex + expiry bookkeeping.
 //
 //	bc.Tokens = httpc.NewCachingTokenSource(func(ctx context.Context) (string, time.Duration, error) {
 //	    return login(ctx) // returns (token, ttl, err)
@@ -117,30 +117,77 @@ type cachingTokenSource struct {
 
 	mu        sync.Mutex
 	token     string
-	expiresAt time.Time // zero means "no known expiry"; refresh only on force/401
+	expiresAt time.Time   // zero means "no known expiry"; refresh only on force/401
+	inflight  *tokenLogin // the login callers are waiting on; nil if none
+}
+
+// tokenLogin is one login several callers wait on. Its fields are written
+// before done closes.
+type tokenLogin struct {
+	done   chan struct{}
+	token  string
+	err    error
+	gaveUp bool // the logging-in caller's context ended: not the login's failure
 }
 
 func (c *cachingTokenSource) Token(ctx context.Context, stale string) (string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	forced := stale != ""
-	if !forced && c.token != "" && !c.expired() {
-		return c.token, nil
+	for {
+		c.mu.Lock()
+		forced := stale != ""
+		if !forced && c.token != "" && !c.expired() {
+			token := c.token
+			c.mu.Unlock()
+			return token, nil
+		}
+		// Stampede guard: a burst of concurrent 401 retries all pass the same stale
+		// token. The first re-logs in and replaces c.token; the rest then see a cached
+		// token that no longer matches their stale one and reuse it, instead of each
+		// firing another (often rate-limited) login for a token that's already fresh.
+		if forced && c.token != "" && c.token != stale {
+			token := c.token
+			c.mu.Unlock()
+			return token, nil
+		}
+		// One login at a time; the rest wait on it, each up to its own deadline,
+		// and share its failure rather than each retrying a down endpoint.
+		if l := c.inflight; l != nil {
+			c.mu.Unlock()
+			select {
+			case <-l.done:
+				if l.gaveUp {
+					continue // its caller left; this one may still want a token
+				}
+				return l.token, l.err
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		l := &tokenLogin{done: make(chan struct{}), err: errors.New("httpc: login did not complete")}
+		c.inflight = l
+		c.mu.Unlock()
+		c.run(ctx, l)
+		return l.token, l.err
 	}
-	// Stampede guard: a burst of concurrent 401 retries all pass the same stale
-	// token. The first re-logs in and replaces c.token; the rest then see a cached
-	// token that no longer matches their stale one and reuse it, instead of each
-	// firing another (often rate-limited) login for a token that's already fresh.
-	if forced && c.token != "" && c.token != stale {
-		return c.token, nil
-	}
+}
+
+// run performs the login others wait on, and always releases them, even on a panic.
+func (c *cachingTokenSource) run(ctx context.Context, l *tokenLogin) {
+	defer func() {
+		c.mu.Lock()
+		c.inflight = nil
+		c.mu.Unlock()
+		close(l.done)
+	}()
 	token, ttl, err := c.login(ctx)
 	if err != nil {
-		return "", err
+		l.err, l.gaveUp = err, ctx.Err() != nil
+		return
 	}
+	c.mu.Lock()
 	c.token = token
 	c.setExpiry(ttl)
-	return c.token, nil
+	c.mu.Unlock()
+	l.token, l.err = token, nil
 }
 
 func (c *cachingTokenSource) expired() bool {

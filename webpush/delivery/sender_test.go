@@ -553,3 +553,25 @@ func TestARejectedPushLeavesTheConnectionReusable(t *testing.T) {
 		t.Errorf("three pushes opened %d connections, want 1", n)
 	}
 }
+
+// The push library appends padding to the payload it is given; with spare
+// capacity that lands in the caller's array, from every delivery at once.
+func TestSendNeverWritesPastTheEndOfTheCallersPayload(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer srv.Close()
+	store := &fakeStore{subs: []webpush.Subscription{
+		browserSub(t, srv.URL), browserSub(t, srv.URL), browserSub(t, srv.URL),
+	}}
+	sender := newSender(t, store, delivery.Options{})
+
+	backing := []byte(`{"title":"hi"}CALLER-OWNED-TAIL`)
+	payload := backing[:len(`{"title":"hi"}`)] // as json.Marshal leaves it: cap > len
+	if _, err := sender.Send(t.Context(), "downloads", payload); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if got := string(backing[len(payload):]); got != "CALLER-OWNED-TAIL" {
+		t.Errorf("bytes past the payload = %q, want them untouched", got)
+	}
+}

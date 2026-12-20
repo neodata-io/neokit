@@ -461,3 +461,54 @@ func TestDoJSON_ATruncatedBodyIsStillADecodeError(t *testing.T) {
 		t.Fatal("expected a decode error")
 	}
 }
+
+// A caller waiting on someone else's login stops at its own deadline.
+func TestCachingTokenSource_AWaiterGivesUpWithItsOwnContext(t *testing.T) {
+	gate := make(chan struct{})
+	defer close(gate)
+	ts := NewCachingTokenSource(func(context.Context) (string, time.Duration, error) {
+		<-gate
+		return "tok", time.Hour, nil
+	})
+	go func() { _, _ = ts.Token(context.Background(), "") }()
+	time.Sleep(50 * time.Millisecond) // the first caller is now logging in
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	got := make(chan error, 1)
+	go func() { _, err := ts.Token(ctx, ""); got <- err }()
+	select {
+	case err := <-got:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("err = %v, want the caller's own deadline", err)
+		}
+	case <-time.After(time.Second):
+		t.Error("waited past its deadline behind another caller's login")
+	}
+}
+
+// Callers already waiting share a failed login instead of each running their own
+// against an auth endpoint that is down.
+func TestCachingTokenSource_WaitersShareAFailedLogin(t *testing.T) {
+	gate := make(chan struct{})
+	var logins atomic.Int32
+	ts := NewCachingTokenSource(func(context.Context) (string, time.Duration, error) {
+		logins.Add(1)
+		<-gate
+		return "", 0, errors.New("auth endpoint down")
+	})
+	var wg sync.WaitGroup
+	for range 5 {
+		wg.Go(func() {
+			if _, err := ts.Token(t.Context(), ""); err == nil {
+				t.Error("Token succeeded against a failing login")
+			}
+		})
+	}
+	time.Sleep(100 * time.Millisecond) // let all five queue on the one login
+	close(gate)
+	wg.Wait()
+	if n := logins.Load(); n != 1 {
+		t.Errorf("login ran %d times, want 1", n)
+	}
+}

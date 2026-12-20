@@ -151,6 +151,49 @@ func TestDynamicHostsAreCachedAndReReadOnAMiss(t *testing.T) {
 	assert.Equal(t, int32(2), reads.Load())
 }
 
+// A name already allowed must not wait while another request's miss re-reads a
+// slow Dynamic: junk Host headers would otherwise stall every real request.
+func TestAnAllowedNameDoesNotWaitOnAnotherNamesReRead(t *testing.T) {
+	release := make(chan struct{})
+	var reads atomic.Int32
+	var now atomic.Int64
+	g := newHostGuard(HostGuardOptions{Dynamic: func(context.Context) []string {
+		if reads.Add(1) > 1 {
+			<-release
+		}
+		return []string{"https://app.example.dev"}
+	}}, func() time.Time { return time.Unix(now.Load(), 0) })
+	ctx := context.Background()
+	require.True(t, g.allowed(ctx, "app.example.dev"))
+
+	now.Add(int64(hostMissRefresh / time.Second))
+	go g.allowed(ctx, "junk.attacker.net") // a miss: re-reads, and blocks
+	defer close(release)
+	require.Eventually(t, func() bool { return reads.Load() == 2 }, time.Second, time.Millisecond)
+
+	got := make(chan bool, 1)
+	go func() { got <- g.allowed(ctx, "app.example.dev") }()
+	select {
+	case ok := <-got:
+		assert.True(t, ok)
+	case <-time.After(500 * time.Millisecond):
+		t.Error("a cached name waited on another name's re-read")
+	}
+}
+
+// A Dynamic that hangs is given a deadline, so the request re-reading it ends.
+func TestAHangingDynamicIsCutOffAtItsDeadline(t *testing.T) {
+	g := newHostGuard(HostGuardOptions{Dynamic: func(ctx context.Context) []string {
+		<-ctx.Done()
+		return nil
+	}}, time.Now)
+	g.readTimeout = 50 * time.Millisecond
+
+	start := time.Now()
+	assert.False(t, g.allowed(context.Background(), "app.example.dev"))
+	assert.Less(t, time.Since(start), time.Second)
+}
+
 // The Host header is untrusted input; normalizing must settle in one step and
 // never let through what could not be a host.
 func FuzzNormalizeHost(f *testing.F) {

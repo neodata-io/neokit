@@ -5,6 +5,34 @@ Changes a service built on neokit could notice. Releases are minor tags only
 
 ## Unreleased
 
+### Security
+
+- **`tracing` no longer propagates `baggage`, and ignores a relayed "not
+  sampled" flag.** A proxy relays the client's own trace headers unless told
+  otherwise, so behind `TRUSTED_PROXIES` a client could switch off its spans
+  and have its baggage sent on to every upstream called through `httpc`. The
+  trace id is still continued.
+- **`fiberx.BindAndValidate` validates every struct in a body, and reports at
+  most 50 failing fields.** A map of structs, a pointer to a pointer and nested
+  slices were not validated at all, and one failure per element of a large
+  array turned a 1 MiB body into a response of tens of megabytes.
+
+### Fixed
+
+- **`webpush/delivery` no longer writes past the end of the caller's payload.**
+  The push library appends padding, so a payload with spare capacity (as
+  `json.Marshal` returns) was written into from every delivery at once.
+- **`httpc.NewCachingTokenSource`: callers waiting on a login stop at their
+  own deadline, and share its failure.** The lock was held across the login,
+  and each waiter then ran its own login against an endpoint that was down.
+- **`fiberx.HostGuard`: a name already allowed no longer waits on another
+  name's lookup.** One lock was held across `Dynamic`, so junk `Host` headers
+  stalled real requests, and a hung lookup stalled them for good. A lookup now
+  gets two seconds.
+- **`jobs`, `lifecycle` and `webpush/delivery` no longer link `logx`'s
+  dependencies** (tint, `x/term`, OpenTelemetry). A test now pins which
+  packages link no third-party code.
+
 ## v0.32.0 — 2026-12-20
 
 ### Fixed

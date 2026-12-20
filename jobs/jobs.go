@@ -21,7 +21,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/neodata-io/neokit/logx"
 	"github.com/neodata-io/neokit/safe"
 )
 
@@ -137,7 +136,7 @@ func (j Job) tick(ctx context.Context) {
 		j.OnError(ctx, err)
 		return
 	}
-	j.logger().WarnContext(ctx, "background job failed", "job", j.Name, logx.Err(err))
+	j.logger().WarnContext(ctx, "background job failed", "job", j.Name, slog.Any("error", err))
 }
 
 func (j Job) logger() *slog.Logger {

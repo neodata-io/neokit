@@ -26,20 +26,51 @@ func BindAndValidate(c fiber.Ctx, v *validator.Validate, req any) error {
 	if err := c.Bind().JSON(req); err != nil {
 		return &APIError{Status: fiber.StatusBadRequest, Code: "invalid_body", Message: "invalid request body"}
 	}
-	// The validator takes only a struct; a slice or array is checked element by
-	// element, and anything else (a map, a scalar) has no tags to check.
-	var err error
-	switch body := reflect.Indirect(reflect.ValueOf(req)); body.Kind() {
-	case reflect.Struct:
-		err = v.Struct(req)
-	case reflect.Slice, reflect.Array:
-		err = v.Var(body.Interface(), "dive")
-	}
-	if err != nil {
+	var errs validator.ValidationErrors
+	if err := validateAll(v, reflect.ValueOf(req), &errs); err != nil {
 		return validationError(err)
+	}
+	if len(errs) > 0 {
+		return validationError(errs)
 	}
 	return nil
 }
+
+// validateAll validates every struct inside val, through pointers, slices,
+// arrays and maps, and stops once maxFieldErrors failures are collected.
+func validateAll(v *validator.Validate, val reflect.Value, out *validator.ValidationErrors) error {
+	for val.Kind() == reflect.Pointer || val.Kind() == reflect.Interface {
+		if val.IsNil() {
+			return nil
+		}
+		val = val.Elem()
+	}
+	switch val.Kind() {
+	case reflect.Struct:
+		err := v.Struct(val.Interface())
+		if errs, ok := err.(validator.ValidationErrors); ok {
+			*out = append(*out, errs...)
+			return nil
+		}
+		return err
+	case reflect.Slice, reflect.Array:
+		for i := 0; i < val.Len() && len(*out) < maxFieldErrors; i++ {
+			if err := validateAll(v, val.Index(i), out); err != nil {
+				return err
+			}
+		}
+	case reflect.Map:
+		for it := val.MapRange(); it.Next() && len(*out) < maxFieldErrors; {
+			if err := validateAll(v, it.Value(), out); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// maxFieldErrors bounds a validation report, and the work spent finding it.
+const maxFieldErrors = 50
 
 // NewValidator builds a validator whose field errors use json tag names.
 func NewValidator() *validator.Validate {
@@ -64,6 +95,7 @@ func validationError(err error) *APIError {
 	if !ok {
 		return &APIError{Status: fiber.StatusBadRequest, Code: "validation_failed", Message: err.Error()}
 	}
+	errs = errs[:min(len(errs), maxFieldErrors)]
 	fields := make([]FieldError, 0, len(errs))
 	msgs := make([]string, 0, len(errs))
 	for _, e := range errs {
