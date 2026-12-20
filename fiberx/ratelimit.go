@@ -1,6 +1,7 @@
 package fiberx
 
 import (
+	"fmt"
 	"net/netip"
 	"time"
 
@@ -15,7 +16,13 @@ import (
 // it in TRUSTED_PROXIES (see [github.com/neodata-io/neokit/config.Base]); every
 // caller then shares one budget. X-Forwarded-For is never read directly: a
 // header nobody vouched for lets a caller reset its own limit.
+//
+// maxPerMinute must be positive: Fiber reads zero as its default of 5, so a
+// value meant as "off" would throttle everyone. Leave the middleware out instead.
 func RateLimiter(maxPerMinute int) fiber.Handler {
+	if maxPerMinute <= 0 {
+		panic(fmt.Sprintf("fiberx: RateLimiter(%d): the limit must be positive; leave the middleware out to have none", maxPerMinute))
+	}
 	return limiter.New(limiter.Config{
 		Max:          maxPerMinute,
 		Expiration:   time.Minute,
@@ -38,12 +45,9 @@ func clientKey(ip string) string {
 }
 
 // limitReached renders a throttled request as the same {"error","code"} envelope
-// the rest of the API uses (Fiber's default is a bare "Too Many Requests" string
-// the web client can't parse) and attaches Retry-After. The window is a fixed
-// minute, so a client that backs off for that long is guaranteed a fresh budget;
-// the standard RateLimit-* headers Fiber already emits carry the live counters.
+// the rest of the API uses. Fiber has already set the 429 and a Retry-After of
+// the seconds left in the window.
 func limitReached(c fiber.Ctx) error {
-	c.Set("Retry-After", "60")
 	return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
 		"error": "rate limit exceeded, please retry shortly",
 		"code":  "rate_limited",

@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"reflect"
 	"slices"
 	"sync"
 	"syscall"
@@ -72,9 +73,9 @@ type Stack struct {
 // Push registers a teardown step. Steps run in reverse registration order, so
 // push each one immediately after building the resource it releases.
 //
-// A nil fn is ignored rather than deferred into a panic at shutdown: the natural
-// `stack.Push("store", store.Close)` on a nil store is a wiring mistake worth
-// surviving, since the alternative crashes the one path that must not crash.
+// A nil fn is ignored rather than deferred into a panic at shutdown. A method
+// value is never nil, even on a nil receiver: `stack.Push("store", store.Close)`
+// on a nil *Store registers a step that panics. [Stack.PushCloser] skips one.
 //
 // Pushing after [Stack.Shutdown] is a no-op and is logged — the step would never
 // run, and dropping it silently would leave a resource open with nothing to say so.
@@ -92,19 +93,16 @@ func (s *Stack) Push(name string, fn Step) {
 }
 
 // PushCloser adapts an ordinary Close() error — the shape most libraries expose
-// — into a step.
+// — into a step. A nil closer, or a nil pointer in one, is ignored.
 func (s *Stack) PushCloser(name string, closer interface{ Close() error }) {
-	if closer == nil {
-		return
-	}
-	s.Push(name, func(context.Context) error { return closer.Close() })
+	s.Push(name, Closer(closer))
 }
 
 // Closer adapts an ordinary Close() error into a [Step], for a caller that holds
-// the step value rather than pushing it straight onto a [Stack]. Nil in, nil
-// out, which [Stack.Push] already ignores.
+// the step value rather than pushing it straight onto a [Stack]. Nil in, or a nil
+// pointer in, nil out, which [Stack.Push] already ignores.
 func Closer(c interface{ Close() error }) Step {
-	if c == nil {
+	if isNil(c) {
 		return nil
 	}
 	return func(context.Context) error { return c.Close() }
@@ -223,4 +221,14 @@ func (s *Stack) logger() *slog.Logger {
 		return s.Log
 	}
 	return slog.Default()
+}
+
+// isNil reports whether c is nil or holds a nil pointer, the shape a component
+// that failed to build arrives in. Reflection only because the type is unknown.
+func isNil(c any) bool {
+	if c == nil {
+		return true
+	}
+	v := reflect.ValueOf(c)
+	return v.Kind() == reflect.Pointer && v.IsNil()
 }

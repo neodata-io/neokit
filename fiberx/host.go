@@ -2,6 +2,7 @@ package fiberx
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -26,14 +27,16 @@ var ErrHostNotAllowed = &APIError{
 type HostGuardOptions struct {
 	// Allowed adds names: an exact host, ".example.com" for a domain and every
 	// name under it, a URL (its host is used), or "*" to switch the check off.
+	// Anything else, such as "*.example.com", panics in [HostGuard].
 	Allowed []string
 
 	// Dynamic returns more hosts or URLs to allow, for names that live in a
 	// database such as a saved base URL. It is cached for 10 seconds, and re-read
-	// at most once a second while a name misses. Nil means none.
+	// at most once a second while a name misses. A read still running when its
+	// context ends is discarded, keeping the last answer. Nil means none.
 	Dynamic func(context.Context) []string
 
-	// Log receives one warning per refused name. Nil means slog.Default().
+	// Log receives one warning per refused name an hour. Nil means slog.Default().
 	Log *slog.Logger
 }
 
@@ -58,7 +61,8 @@ const (
 	hostCacheTTL    = 10 * time.Second // how long Dynamic's answer is trusted
 	hostMissRefresh = time.Second      // the soonest a miss may re-read Dynamic
 	hostReadTimeout = 2 * time.Second  // how long one read of Dynamic may take
-	maxWarnedHosts  = 64               // bounds the refused names logged once each
+	maxWarnedHosts  = 64               // bounds the refused names logged per window
+	hostWarnWindow  = time.Hour        // how often the logged names are forgotten
 )
 
 // privateSuffixes are names nobody can point at an address of their choosing:
@@ -84,14 +88,15 @@ type hostGuard struct {
 	reading     chan struct{} // closed when the read in flight ends; nil if none
 	readTimeout time.Duration
 
-	warnMu sync.Mutex
-	warned map[string]bool
+	warnMu    sync.Mutex
+	warned    map[string]bool
+	warnSince time.Time // when warned was last emptied
 }
 
 func newHostGuard(o HostGuardOptions, now func() time.Time) *hostGuard {
 	g := &hostGuard{
 		exact: map[string]bool{}, dynamic: o.Dynamic,
-		log: o.Log, now: now, warned: map[string]bool{}, readTimeout: hostReadTimeout,
+		log: o.Log, now: now, warned: map[string]bool{}, warnSince: now(), readTimeout: hostReadTimeout,
 	}
 	if g.log == nil {
 		g.log = slog.Default()
@@ -103,13 +108,17 @@ func newHostGuard(o HostGuardOptions, now func() time.Time) *hostGuard {
 		case entry == "*":
 			g.off = true
 		case strings.HasPrefix(entry, "."):
-			if s := normalizeHost(entry[1:]); s != "" {
-				g.suffixes = append(g.suffixes, "."+s)
+			s := normalizeHost(entry[1:])
+			if !validHost(s) {
+				panic(fmt.Sprintf("fiberx: HostGuardOptions.Allowed entry %q is not a host, a .domain, a URL or *", entry))
 			}
+			g.suffixes = append(g.suffixes, "."+s)
 		default:
-			if h := hostOfEntry(entry); h != "" {
-				g.exact[h] = true
+			h := hostOfEntry(entry)
+			if !validHost(h) {
+				panic(fmt.Sprintf("fiberx: HostGuardOptions.Allowed entry %q is not a host, a .domain, a URL or *", entry))
 			}
+			g.exact[h] = true
 		}
 	}
 	return g
@@ -122,12 +131,16 @@ func (g *hostGuard) handler() fiber.Handler {
 	return func(c fiber.Ctx) error {
 		raw := c.Host()
 		if raw != "" && !g.allowed(c.Context(), raw) {
-			return g.refuse(raw)
+			from := "Host"
+			if c.IsProxyTrusted() && len(c.Request().Header.Peek(fiber.HeaderXForwardedHost)) > 0 {
+				from = fiber.HeaderXForwardedHost
+			}
+			return g.refuse(raw, from)
 		}
 		// Behind a trusted proxy c.Host() is X-Forwarded-Host, which a proxy may
 		// relay as the client wrote it, so the Host beside it is judged too.
 		if own := c.Request().URI().Host(); len(own) > 0 && string(own) != raw && !g.allowed(c.Context(), string(own)) {
-			return g.refuse(string(own))
+			return g.refuse(string(own), "Host")
 		}
 		// A proxy that appends puts the client's value first and its own after,
 		// and c.Host() reads only the first, so every forwarded name must pass.
@@ -135,7 +148,7 @@ func (g *hostGuard) handler() fiber.Handler {
 			for _, line := range c.Request().Header.PeekAll(fiber.HeaderXForwardedHost) {
 				for name := range strings.SplitSeq(string(line), ",") {
 					if name = strings.TrimSpace(name); name != "" && !g.allowed(c.Context(), name) {
-						return g.refuse(name)
+						return g.refuse(name, fiber.HeaderXForwardedHost)
 					}
 				}
 			}
@@ -144,8 +157,8 @@ func (g *hostGuard) handler() fiber.Handler {
 	}
 }
 
-func (g *hostGuard) refuse(raw string) error {
-	g.warnOnce(normalizeHost(raw))
+func (g *hostGuard) refuse(raw, header string) error {
+	g.warnOnce(normalizeHost(raw), header)
 	return ErrHostNotAllowed
 }
 
@@ -197,37 +210,53 @@ func (g *hostGuard) fromDynamic(ctx context.Context, host string) bool {
 	}
 	g.reading = make(chan struct{})
 	g.mu.Unlock()
-	return g.read(ctx)[host]
+	return g.read(ctx, host)
 }
 
-// read re-reads Dynamic under a deadline. A panic keeps the old cache and still
-// releases the requests waiting on it.
-func (g *hostGuard) read(ctx context.Context) (hosts map[string]bool) {
+// read re-reads Dynamic under a deadline and reports whether host is allowed.
+// A read cut short by its context keeps the last answer, as a panic does; a
+// panic still releases the requests waiting on it.
+func (g *hostGuard) read(ctx context.Context, host string) (allowed bool) {
+	var found map[string]bool
+	finished := false
 	defer func() {
 		g.mu.Lock()
-		if hosts != nil {
-			g.cached, g.readAt = hosts, g.now()
+		if finished {
+			if found != nil {
+				g.cached = found
+			}
+			g.readAt = g.now()
 		}
+		allowed = g.cached[host]
 		close(g.reading)
 		g.reading = nil
 		g.mu.Unlock()
 	}()
 	ctx, cancel := context.WithTimeout(ctx, g.readTimeout)
 	defer cancel()
-	found := map[string]bool{}
-	for _, u := range g.dynamic(ctx) {
-		if h := hostOfEntry(u); h != "" {
-			found[h] = true
+	hosts := g.dynamic(ctx)
+	if ctx.Err() == nil {
+		found = map[string]bool{}
+		for _, u := range hosts {
+			if h := hostOfEntry(u); h != "" {
+				found[h] = true
+			}
 		}
 	}
-	return found
+	finished = true
+	return false
 }
 
-// warnOnce names a refused host the first time it is seen, with the way to
-// allow it: someone whose own address is refused needs that line.
-func (g *hostGuard) warnOnce(host string) {
+// warnOnce names a refused host the first time it is seen in a window, with the
+// way to allow it: someone whose own address is refused needs that line.
+func (g *hostGuard) warnOnce(host, header string) {
 	host = strings.Clone(host[:min(len(host), 253)]) // Host aliases a pooled buffer
 	g.warnMu.Lock()
+	// Forgotten every window, so a burst of junk names cannot silence it for good.
+	if now := g.now(); now.Sub(g.warnSince) >= hostWarnWindow {
+		clear(g.warned)
+		g.warnSince = now
+	}
 	if g.warned[host] || len(g.warned) >= maxWarnedHosts {
 		g.warnMu.Unlock()
 		return
@@ -238,7 +267,7 @@ func (g *hostGuard) warnOnce(host string) {
 		"If you reach the service by this name, add it to ALLOWED_HOSTS "+
 		"(comma-separated; \".example.com\" allows a domain and its subdomains). "+
 		"Otherwise a web page tried to reach the service under its own name (DNS rebinding).",
-		"host", host)
+		"host", host, "header", header)
 }
 
 // normalizeHost lowercases a host and strips its port, IPv6 brackets and one
@@ -262,6 +291,23 @@ func normalizeHost(raw string) string {
 		}
 	}
 	return h
+}
+
+// validHost reports whether a normalized host is an IP address or a name of
+// DNS labels, the only things a Host header can match.
+func validHost(h string) bool {
+	if h == "" {
+		return false
+	}
+	if _, err := netip.ParseAddr(h); err == nil {
+		return true
+	}
+	for _, r := range h {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' && r != '_' && r != '.' {
+			return false
+		}
+	}
+	return true
 }
 
 // notHostRune is whitespace or a control character, which no host contains.

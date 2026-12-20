@@ -26,19 +26,26 @@ func BindAndValidate(c fiber.Ctx, v *validator.Validate, req any) error {
 	if err := c.Bind().JSON(req); err != nil {
 		return &APIError{Status: fiber.StatusBadRequest, Code: "invalid_body", Message: "invalid request body"}
 	}
-	var errs validator.ValidationErrors
-	if err := validateAll(v, reflect.ValueOf(req), &errs); err != nil {
+	var errs []fieldFailure
+	if err := validateAll(v, reflect.ValueOf(req), "", &errs); err != nil {
 		return validationError(err)
 	}
 	if len(errs) > 0 {
-		return validationError(errs)
+		return failedFields(errs)
 	}
 	return nil
 }
 
+// fieldFailure is a validator error and the path, such as "[1]", from the
+// body's root to the struct it was found in.
+type fieldFailure struct {
+	at  string
+	err validator.FieldError
+}
+
 // validateAll validates every struct inside val, through pointers, slices,
 // arrays and maps, and stops once maxFieldErrors failures are collected.
-func validateAll(v *validator.Validate, val reflect.Value, out *validator.ValidationErrors) error {
+func validateAll(v *validator.Validate, val reflect.Value, at string, out *[]fieldFailure) error {
 	for val.Kind() == reflect.Pointer || val.Kind() == reflect.Interface {
 		if val.IsNil() {
 			return nil
@@ -49,19 +56,21 @@ func validateAll(v *validator.Validate, val reflect.Value, out *validator.Valida
 	case reflect.Struct:
 		err := v.Struct(val.Interface())
 		if errs, ok := err.(validator.ValidationErrors); ok {
-			*out = append(*out, errs...)
+			for _, e := range errs {
+				*out = append(*out, fieldFailure{at: at, err: e})
+			}
 			return nil
 		}
 		return err
 	case reflect.Slice, reflect.Array:
 		for i := 0; i < val.Len() && len(*out) < maxFieldErrors; i++ {
-			if err := validateAll(v, val.Index(i), out); err != nil {
+			if err := validateAll(v, val.Index(i), fmt.Sprintf("%s[%d]", at, i), out); err != nil {
 				return err
 			}
 		}
 	case reflect.Map:
 		for it := val.MapRange(); it.Next() && len(*out) < maxFieldErrors; {
-			if err := validateAll(v, it.Value(), out); err != nil {
+			if err := validateAll(v, it.Value(), fmt.Sprintf("%s[%v]", at, it.Key()), out); err != nil {
 				return err
 			}
 		}
@@ -85,23 +94,25 @@ func NewValidator() *validator.Validate {
 	return v
 }
 
-// validationError converts go-playground/validator errors into an *APIError:
-// `error` stays the joined human sentence (using json field names set via
-// RegisterTagNameFunc), `code` is the stable "validation_failed", and `fields`
-// carries one machine-readable entry per failing field so a client can attach the
-// message to the right input instead of parsing the sentence.
+// validationError reports an error the validator could not turn into field
+// failures, such as a value it cannot validate.
 func validationError(err error) *APIError {
-	errs, ok := err.(validator.ValidationErrors)
-	if !ok {
-		return &APIError{Status: fiber.StatusBadRequest, Code: "validation_failed", Message: err.Error()}
-	}
+	return &APIError{Status: fiber.StatusBadRequest, Code: "validation_failed", Message: err.Error()}
+}
+
+// failedFields converts validator failures into an *APIError: `error` is the
+// joined human sentence, `code` the stable "validation_failed", and `fields` one
+// entry per failing field, named by its JSON path, so a client can attach the
+// message to the right input instead of parsing the sentence.
+func failedFields(errs []fieldFailure) *APIError {
 	errs = errs[:min(len(errs), maxFieldErrors)]
 	fields := make([]FieldError, 0, len(errs))
 	msgs := make([]string, 0, len(errs))
-	for _, e := range errs {
-		human := humanizeTag(e.Tag())
-		fields = append(fields, FieldError{Field: e.Field(), Code: e.Tag(), Message: human})
-		msgs = append(msgs, fmt.Sprintf("%s: %s", e.Field(), human))
+	for _, f := range errs {
+		human := humanizeTag(f.err.Tag())
+		path := fieldPath(f.at, f.err)
+		fields = append(fields, FieldError{Field: path, Code: f.err.Tag(), Message: human})
+		msgs = append(msgs, fmt.Sprintf("%s: %s", path, human))
 	}
 	return &APIError{
 		Status:  fiber.StatusBadRequest,
@@ -109,6 +120,19 @@ func validationError(err error) *APIError {
 		Message: strings.Join(msgs, ", "),
 		Fields:  fields,
 	}
+}
+
+// fieldPath is the validator's namespace without the root type's name, after
+// the path to the struct: "items[1].name", or "[0].name" in an array body.
+func fieldPath(at string, e validator.FieldError) string {
+	_, inner, ok := strings.Cut(e.Namespace(), ".")
+	if !ok {
+		inner = e.Field()
+	}
+	if at == "" {
+		return inner
+	}
+	return at + "." + inner
 }
 
 func humanizeTag(tag string) string {
