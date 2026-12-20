@@ -5,6 +5,8 @@ Changes a service built on neokit could notice. Releases are minor tags only
 
 ## Unreleased
 
+## v0.30.0 — 2026-12-20
+
 ### Security
 
 - **`httpc`: a zoned IPv6 literal no longer gets past the SSRF guard.**
