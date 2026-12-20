@@ -5,6 +5,8 @@ Changes a service built on neokit could notice. Releases are minor tags only
 
 ## Unreleased
 
+## v0.34.0 — 2026-12-20
+
 ### Security
 
 - **`fiberx`: a request the server refuses is no longer echoed back.** Fiber
