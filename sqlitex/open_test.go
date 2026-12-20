@@ -1,6 +1,7 @@
 package sqlitex_test
 
 import (
+	"context"
 	"database/sql"
 	"os"
 	"path/filepath"
@@ -350,5 +351,45 @@ func TestAReadOnlyTransactionDoesNotTakeTheWriteLock(t *testing.T) {
 	}
 	if waited := time.Since(start); waited > time.Second {
 		t.Errorf("the writer waited %v behind a read-only transaction", waited)
+	}
+}
+
+// A transaction waiting for the write lock holds a pooled connection the whole
+// time; a pool sized for one writer lets a few such waiters lock out every read.
+func TestReadsAreNotStarvedByWritersQueuedOnTheLock(t *testing.T) {
+	db, err := sqlitex.Open(filepath.Join(t.TempDir(), "w.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Exec(`CREATE TABLE t (v INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+
+	holder, err := db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec(`INSERT INTO t VALUES (1)`); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if tx, err := db.BeginTx(t.Context(), nil); err == nil {
+				_ = tx.Rollback()
+			}
+		})
+	}
+	time.Sleep(200 * time.Millisecond) // let the writers queue on the lock
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	var n int
+	readErr := db.QueryRowContext(ctx, `SELECT count(*) FROM t`).Scan(&n)
+	_ = holder.Commit()
+	wg.Wait()
+	if readErr != nil {
+		t.Errorf("a read behind 8 queued writers: %v", readErr)
 	}
 }

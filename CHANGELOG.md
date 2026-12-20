@@ -5,6 +5,26 @@ Changes a service built on neokit could notice. Releases are minor tags only
 
 ## Unreleased
 
+### Fixed
+
+- **`sqlitex.QueryOne` stops after the first row.** It stepped through the
+  whole result set and ignored the rest, so a query without `LIMIT 1` cost a
+  full scan.
+- **`cache` serves a cached nil of an interface type.** A fetch that returned
+  `(nil, nil)` for `T` = `any` or another interface answered every later read,
+  and every caller waiting on that fetch, with `ErrTypeMismatch`, and the key
+  never refreshed.
+- **`sqlitex.Open` pools 16 connections, up from 4.** A transaction waiting
+  for the write lock holds a connection, so a few queued writers locked out
+  every read until the lock came free.
+
+### Docs
+
+- **Restoring a backup means deleting the database's `-wal` and `-shm` files
+  first.** `backup` and `sqlitex.SnapshotTo` said to drop the file in place;
+  after an unclean stop the old `-wal` is replayed onto the restored file and
+  corrupts it.
+
 ## v0.31.0 — 2026-12-20
 
 ### Security

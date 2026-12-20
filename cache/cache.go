@@ -140,7 +140,7 @@ func load[T any](e *entry, key string, ttl time.Duration) (v T, st Status, hit, 
 	if !e.loaded {
 		return v, st, false, false, nil
 	}
-	got, ok := e.val.(T)
+	got, ok := as[T](e.val)
 	if !ok {
 		return v, st, false, false, fmt.Errorf("%w: %q holds %T, not %T", ErrTypeMismatch, key, e.val, v)
 	}
@@ -167,6 +167,16 @@ func load[T any](e *entry, key string, ttl time.Duration) (v T, st Status, hit, 
 // hours ago. Two kinds of value are never overdue. One kept alive through an
 // outage: its retries run behind the readers, or every one of them would wait
 // out a dead upstream. And one a refresh is already fetching. e.mu must be held.
+// as is v.(T), except that a nil v is T's zero when T is an interface type: a
+// fetch that returned a nil interface stored exactly that.
+func as[T any](v any) (T, bool) {
+	if got, ok := v.(T); ok {
+		return got, true
+	}
+	var zero T
+	return zero, v == nil && any(zero) == nil
+}
+
 func (e *entry) overdue(ttl time.Duration) bool {
 	return e.loaded && !e.failed && !e.refreshing && !time.Now().Before(e.expires.Add(ttl))
 }
@@ -327,7 +337,7 @@ func fetch[T any](c *Cache, key string, ttl time.Duration, fn func(context.Conte
 		if !f.ok {
 			continue // that fetch panicked; take a turn at it
 		}
-		got, ok := f.val.(T)
+		got, ok := as[T](f.val)
 		switch {
 		case ok:
 			return got, f.st, f.err
@@ -398,7 +408,7 @@ func lead[T any](e *entry, f *flight, ttl time.Duration, fn func(context.Context
 		// a failed revalidation does, and say so through Status: from here its
 		// retries run behind the readers. Not after an Invalidate — that value
 		// predates the mutation.
-		if last, ok := e.val.(T); ok && e.loaded && e.gen == f.gen {
+		if last, ok := as[T](e.val); ok && e.loaded && e.gen == f.gen {
 			e.failed = true
 			e.expires = time.Now().Add(retryBackoff)
 			f.val, f.err, f.st = last, nil, Status{Failed: true, FetchedAt: e.fetchedAt}

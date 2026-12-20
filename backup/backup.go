@@ -4,7 +4,9 @@
 //
 // The artefact is deliberately a bare database file — no wrapper, no manifest,
 // no compression. There is nothing to parse, validate, or version: restore by
-// stopping the service, dropping the file in place, and starting again.
+// stopping the service, deleting the database's -wal and -shm files, putting the
+// backup in its place, and starting again. A -wal left behind is replayed onto
+// the restored file and corrupts it.
 //
 // What it guards against is accidental deletion, a bad migration, or corruption
 // — NOT disk failure, since by default the copies sit on the same volume as the
