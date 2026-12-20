@@ -60,11 +60,9 @@ func Init(ctx context.Context, cfg Config) (shutdown func(context.Context) error
 
 	// Always propagate: even with no local exporter a trusted proxy's traceparent
 	// is honoured, so trace_id still flows through logs behind a proxy that
-	// starts the trace.
-	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
-		propagation.TraceContext{},
-		propagation.Baggage{},
-	))
+	// starts the trace. No baggage: a proxy relays the client's, and httpc would
+	// send it on to every upstream.
+	otel.SetTextMapPropagator(propagation.TraceContext{})
 
 	// Enablement gate: the same standard env var the SDK's exporter reads.
 	endpoint := os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
@@ -143,6 +141,7 @@ func off() bool {
 // upstream extracts the trace context a trusted proxy sent, if any. A client's
 // own traceparent is not honoured: it picks the trace id and the sampling
 // decision, so it could force sampling, hide requests, or forge the id in logs.
+// A proxy may relay the client's, so its "not sampled" flag is ignored too.
 func upstream(c fiber.Ctx) (context.Context, bool) {
 	// IsProxyTrusted is false unless Config.TrustProxy is set and the peer matches.
 	if !c.IsProxyTrusted() {
@@ -155,17 +154,21 @@ func upstream(c fiber.Ctx) (context.Context, bool) {
 				carrier = make(propagation.MapCarrier, len(propagated))
 			}
 			// Cloned: Fiber's string aliases a pooled buffer, and the parsed
-			// tracestate and baggage keep substrings of it.
+			// tracestate keeps substrings of it.
 			carrier[k] = strings.Clone(v)
 		}
 	}
 	if carrier == nil {
 		return nil, false
 	}
-	return otel.GetTextMapPropagator().Extract(c.Context(), carrier), true
+	ctx := otel.GetTextMapPropagator().Extract(c.Context(), carrier)
+	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() && !sc.IsSampled() {
+		ctx = trace.ContextWithRemoteSpanContext(ctx, sc.WithTraceFlags(sc.TraceFlags().WithSampled(true)))
+	}
+	return ctx, true
 }
 
-var propagated = [...]string{"traceparent", "tracestate", "baggage"}
+var propagated = [...]string{"traceparent", "tracestate"}
 
 // Middleware opens one server span per request, continuing an upstream trace
 // when a trusted proxy (Fiber's TrustProxy configuration) sent one. The span

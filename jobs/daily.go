@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/neodata-io/neokit/logx"
 	"github.com/neodata-io/neokit/safe"
 )
 
@@ -162,7 +161,7 @@ func (d Daily) tick(ctx context.Context) {
 		d.OnError(ctx, err)
 		return
 	}
-	d.logger().WarnContext(ctx, "daily job failed", "job", d.Name, logx.Err(err))
+	d.logger().WarnContext(ctx, "daily job failed", "job", d.Name, slog.Any("error", err))
 }
 
 func (d Daily) now() time.Time {

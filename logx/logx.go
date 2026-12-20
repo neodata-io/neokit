@@ -69,9 +69,9 @@ func (h ContextHandler) WithGroup(name string) slog.Handler {
 	return ContextHandler{h.Handler.WithGroup(name)}
 }
 
-// Err is the canonical way to attach an error to a log line. Prefer it over an
-// ad-hoc `"error", err` / `"err", err` so the key stays uniform and structured
-// error types keep their fields under the JSON handler.
+// Err is the canonical way to attach an error to a log line, so the key stays
+// "error" everywhere. The JSON handler writes err.Error(): an error type's fields
+// appear only if it implements slog.LogValuer or json.Marshaler.
 func Err(err error) slog.Attr {
 	return slog.Any("error", err)
 }

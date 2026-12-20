@@ -25,7 +25,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/neodata-io/neokit/logx"
 	"github.com/neodata-io/neokit/safe"
 )
 
@@ -169,7 +168,7 @@ func (s *Stack) Shutdown(ctx context.Context, each time.Duration) error {
 		switch {
 		case err != nil:
 			errs = append(errs, fmt.Errorf("%s: %w", st.name, err))
-			log.Error("shutdown step failed", "step", st.name, "took", took, logx.Err(err))
+			log.Error("shutdown step failed", "step", st.name, "took", took, slog.Any("error", err))
 		default:
 			log.Info("shutdown step complete", "step", st.name, "took", took)
 		}

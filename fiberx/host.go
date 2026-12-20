@@ -57,6 +57,7 @@ func HostGuard(o HostGuardOptions) fiber.Handler {
 const (
 	hostCacheTTL    = 10 * time.Second // how long Dynamic's answer is trusted
 	hostMissRefresh = time.Second      // the soonest a miss may re-read Dynamic
+	hostReadTimeout = 2 * time.Second  // how long one read of Dynamic may take
 	maxWarnedHosts  = 64               // bounds the refused names logged once each
 )
 
@@ -77,9 +78,11 @@ type hostGuard struct {
 	log      *slog.Logger
 	now      func() time.Time
 
-	mu     sync.Mutex // guards cached and readAt
-	cached map[string]bool
-	readAt time.Time
+	mu          sync.Mutex // guards cached, readAt and reading
+	cached      map[string]bool
+	readAt      time.Time
+	reading     chan struct{} // closed when the read in flight ends; nil if none
+	readTimeout time.Duration
 
 	warnMu sync.Mutex
 	warned map[string]bool
@@ -88,7 +91,7 @@ type hostGuard struct {
 func newHostGuard(o HostGuardOptions, now func() time.Time) *hostGuard {
 	g := &hostGuard{
 		exact: map[string]bool{}, dynamic: o.Dynamic,
-		log: o.Log, now: now, warned: map[string]bool{},
+		log: o.Log, now: now, warned: map[string]bool{}, readTimeout: hostReadTimeout,
 	}
 	if g.log == nil {
 		g.log = slog.Default()
@@ -169,21 +172,55 @@ func (g *hostGuard) fromDynamic(ctx context.Context, host string) bool {
 	if g.dynamic == nil {
 		return false
 	}
-	// The lock is held across the read so concurrent misses share one call.
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	now := g.now()
-	age := now.Sub(g.readAt)
-	if g.cached == nil || age >= hostCacheTTL || (!g.cached[host] && age >= hostMissRefresh) {
-		hosts := map[string]bool{}
-		for _, u := range g.dynamic(ctx) {
-			if h := hostOfEntry(u); h != "" {
-				hosts[h] = true
-			}
-		}
-		g.cached, g.readAt = hosts, now
+	age := g.now().Sub(g.readAt)
+	known := g.cached[host]
+	if g.cached != nil && age < hostCacheTTL && (known || age < hostMissRefresh) {
+		g.mu.Unlock()
+		return known
 	}
-	return g.cached[host]
+	// One read at a time. A name already known is answered from the cache
+	// meanwhile; only a miss waits, since only the read can say it was just added.
+	if done := g.reading; done != nil {
+		g.mu.Unlock()
+		if known {
+			return true
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return false
+		}
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return g.cached[host]
+	}
+	g.reading = make(chan struct{})
+	g.mu.Unlock()
+	return g.read(ctx)[host]
+}
+
+// read re-reads Dynamic under a deadline. A panic keeps the old cache and still
+// releases the requests waiting on it.
+func (g *hostGuard) read(ctx context.Context) (hosts map[string]bool) {
+	defer func() {
+		g.mu.Lock()
+		if hosts != nil {
+			g.cached, g.readAt = hosts, g.now()
+		}
+		close(g.reading)
+		g.reading = nil
+		g.mu.Unlock()
+	}()
+	ctx, cancel := context.WithTimeout(ctx, g.readTimeout)
+	defer cancel()
+	found := map[string]bool{}
+	for _, u := range g.dynamic(ctx) {
+		if h := hostOfEntry(u); h != "" {
+			found[h] = true
+		}
+	}
+	return found
 }
 
 // warnOnce names a refused host the first time it is seen, with the way to

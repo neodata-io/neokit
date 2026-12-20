@@ -35,6 +35,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,7 +44,6 @@ import (
 	webpushgo "github.com/SherClockHolmes/webpush-go"
 
 	"github.com/neodata-io/neokit/httpc"
-	"github.com/neodata-io/neokit/logx"
 	"github.com/neodata-io/neokit/safe"
 	"github.com/neodata-io/neokit/webpush"
 )
@@ -190,8 +190,9 @@ func (s *Sender) SendTo(ctx context.Context, subs []webpush.Subscription, payloa
 		HTTPClient:      s.client,
 	}
 
-	// payload and options are read-only here and the store serialises its own
-	// writes, so the deliveries are independent; only the tally is shared.
+	// webpush-go appends padding to the payload; clipped, that copies instead of
+	// writing into the caller's array from every delivery at once.
+	payload = slices.Clip(payload)
 	var delivered atomic.Int64
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, s.limit)
@@ -231,7 +232,7 @@ func (s *Sender) deliver(ctx context.Context, sub webpush.Subscription, payload 
 	}, o)
 	if err != nil {
 		// Could not reach the push service at all.
-		slog.Warn("webpush: delivery failed", "endpoint", endpointHost(sub.Endpoint), logx.Err(withoutURL(err)))
+		slog.Warn("webpush: delivery failed", "endpoint", endpointHost(sub.Endpoint), slog.Any("error", withoutURL(err)))
 		return false
 	}
 	// The body is only used to log a rejection reason, so bound the read: an
@@ -245,7 +246,7 @@ func (s *Sender) deliver(ctx context.Context, sub webpush.Subscription, payload 
 		slog.Info("webpush: dropping expired subscription",
 			"endpoint", endpointHost(sub.Endpoint), "status", resp.StatusCode)
 		if err := s.store.DeleteSubscription(ctx, sub.Endpoint); err != nil {
-			slog.Warn("webpush: remove expired subscription", logx.Err(err))
+			slog.Warn("webpush: remove expired subscription", slog.Any("error", err))
 		}
 		return false
 	case resp.StatusCode >= 200 && resp.StatusCode < 300:
