@@ -5,6 +5,8 @@ Changes a service built on neokit could notice. Releases are minor tags only
 
 ## Unreleased
 
+## v0.33.0 — 2026-12-20
+
 ### Security
 
 - **`tracing` no longer propagates `baggage`, and ignores a relayed "not
