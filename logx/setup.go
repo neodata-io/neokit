@@ -3,6 +3,7 @@ package logx
 import (
 	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/lmittmann/tint"
 	"golang.org/x/term"
@@ -20,7 +21,8 @@ type Options struct {
 	Level string
 
 	// Format is "auto" (colored console on a TTY, JSON when stderr is redirected),
-	// "text" or "json". Empty means auto; an unknown value gets the console.
+	// "text" or "json", in any case. Empty means auto; anything else warns and
+	// falls back to auto.
 	Format string
 }
 
@@ -34,7 +36,13 @@ func New(o Options) *slog.Logger {
 		levelErr = logLevel.UnmarshalText([]byte(o.Level))
 	}
 
-	format := o.Format
+	format := strings.ToLower(strings.TrimSpace(o.Format))
+	formatErr := false
+	switch format {
+	case "", "auto", "text", "json":
+	default:
+		format, formatErr = "", true
+	}
 	isTTY := term.IsTerminal(int(os.Stderr.Fd()))
 	if format == "" || format == "auto" {
 		if isTTY {
@@ -48,7 +56,7 @@ func New(o Options) *slog.Logger {
 	switch format {
 	case "json":
 		handler = slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: logLevel})
-	default: // "text" and any unknown value fall back to the pretty console.
+	default: // "text"
 		handler = tint.NewTextHandler(os.Stderr, &tint.Options{
 			Level:      logLevel,
 			TimeFormat: "15:04:05.000",
@@ -63,6 +71,9 @@ func New(o Options) *slog.Logger {
 	// Reported through the new logger, so even this line is in the pipeline's format.
 	if levelErr != nil {
 		logger.Warn("invalid LOG_LEVEL, defaulting to info", "value", o.Level)
+	}
+	if formatErr {
+		logger.Warn("invalid LOG_FORMAT, defaulting to auto", "value", o.Format)
 	}
 	// In a container nothing else reports the effective level.
 	logger.Info("logging configured", "level_configured", logLevel.String(), "format", format)
