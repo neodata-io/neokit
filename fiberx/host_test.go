@@ -26,8 +26,9 @@ func hostStatus(t *testing.T, h fiber.Handler, host string) int {
 	return resp.StatusCode
 }
 
-// forwardedStatus is hostStatus behind a trusted proxy that relays X-Forwarded-Host.
-func forwardedStatus(t *testing.T, h fiber.Handler, host, forwarded string) int {
+// forwardedStatus is hostStatus behind a trusted proxy that relays X-Forwarded-Host,
+// one header line per element of forwarded.
+func forwardedStatus(t *testing.T, h fiber.Handler, host string, forwarded ...string) int {
 	t.Helper()
 	app := fiber.New(fiber.Config{
 		ErrorHandler: NewErrors(nil).Render,
@@ -39,7 +40,9 @@ func forwardedStatus(t *testing.T, h fiber.Handler, host, forwarded string) int 
 	app.Get("/", func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusNoContent) })
 	req := httptest.NewRequest(fiber.MethodGet, "/", nil)
 	req.Host = host
-	req.Header.Set(fiber.HeaderXForwardedHost, forwarded)
+	for _, f := range forwarded {
+		req.Header.Add(fiber.HeaderXForwardedHost, f)
+	}
 	resp, err := app.Test(req)
 	require.NoError(t, err)
 	return resp.StatusCode
@@ -74,6 +77,25 @@ func TestAForwardedHostDoesNotVouchForTheHostTheConnectionCarried(t *testing.T) 
 		{"app.example.dev", "app.example.dev", fiber.StatusNoContent},
 	} {
 		assert.Equal(t, tc.want, forwardedStatus(t, g, tc.host, tc.forwarded), "Host %s, forwarded %s", tc.host, tc.forwarded)
+	}
+}
+
+// A proxy that appends (Apache's default) puts the client's own value first and
+// the real name after it; Fiber reads only the first, so every element is judged.
+func TestEveryNameAnAppendingProxyForwardedMustPass(t *testing.T) {
+	g := quietGuard(HostGuardOptions{Allowed: []string{"app.example.dev"}})
+	for _, tc := range []struct {
+		forwarded []string
+		want      int
+	}{
+		{[]string{"localhost, evil.attacker.com"}, fiber.StatusForbidden},
+		{[]string{"localhost,evil.attacker.com"}, fiber.StatusForbidden},
+		{[]string{"localhost", "evil.attacker.com"}, fiber.StatusForbidden},
+		{[]string{"app.example.dev", "evil.attacker.com"}, fiber.StatusForbidden},
+		{[]string{"app.example.dev, app.example.dev"}, fiber.StatusNoContent},
+		{[]string{"app.example.dev", "10.0.0.5:8080"}, fiber.StatusNoContent},
+	} {
+		assert.Equal(t, tc.want, forwardedStatus(t, g, "backend:8080", tc.forwarded...), "forwarded %q", tc.forwarded)
 	}
 }
 

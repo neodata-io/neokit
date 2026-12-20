@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,8 +71,46 @@ func TestLoadNamesTheOffendingField(t *testing.T) {
 	if !strings.Contains(err.Error(), "Port") {
 		t.Errorf("err = %v, want it to name the Port field", err)
 	}
-	if !strings.Contains(err.Error(), "not-a-number") {
-		t.Errorf("err = %v, want it to quote the value it could not parse", err)
+}
+
+// A value that does not parse may be a secret in the wrong field or a URL with
+// credentials, and the boot error goes to the log; it names the field only.
+func TestLoadNeverQuotesAValueItCouldNotParse(t *testing.T) {
+	t.Setenv("PORT", "hunter2-not-a-port")
+	t.Setenv("NEOKIT_URL_TEST", "https://svc:hunter2@upstream.internal:80a/path")
+
+	_, err := config.Load[urlConfig]()
+	if err == nil {
+		t.Fatal("want an error for an unparseable PORT and URL")
+	}
+	if strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("err quotes the value: %v", err)
+	}
+	for _, field := range []string{"Port", "Upstream"} {
+		if !strings.Contains(err.Error(), field) {
+			t.Errorf("err = %v, want it to name %s", err, field)
+		}
+	}
+}
+
+type urlConfig struct {
+	config.Base
+	Upstream url.URL `env:"NEOKIT_URL_TEST"`
+}
+
+// godotenv's parse error quotes the file from the bad line to its end, which
+// is every secret after a typo.
+func TestLoadNeverQuotesAMalformedDotenv(t *testing.T) {
+	dir := writeDotenv(t, "this line has no equals sign\nMETRICS_TOKEN=hunter2-token\n")
+	_, err := config.Load[dotenvConfig](filepath.Join(dir, ".env"))
+	if err == nil {
+		t.Fatal("want an error for a malformed dotenv")
+	}
+	if strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("err quotes the file: %v", err)
+	}
+	if !strings.Contains(err.Error(), ".env") {
+		t.Errorf("err = %v, want it to name the file", err)
 	}
 }
 

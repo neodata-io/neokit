@@ -179,6 +179,15 @@ func TestCrossOriginGuard(t *testing.T) {
 		// would turn every CORS failure into this one.
 		{"cross-site GET", http.MethodGet, map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}, 200},
 		{"cross-site preflight", http.MethodOptions, map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}, 200},
+
+		// A WebSocket handshake is a GET, but CORS does not cover the socket it opens,
+		// so it is judged like a write.
+		{"cross-site WebSocket", http.MethodGet, map[string]string{"Upgrade": "websocket", "Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}, 403},
+		{"cross-site WebSocket, mixed case", http.MethodGet, map[string]string{"Upgrade": "WebSocket", "Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}, 403},
+		{"old browser, WebSocket from another site", http.MethodGet, map[string]string{"Upgrade": "websocket", "Origin": "https://evil.example"}, 403},
+		{"same-origin WebSocket", http.MethodGet, map[string]string{"Upgrade": "websocket", "Sec-Fetch-Site": "same-origin", "Origin": "http://api.example.com"}, 200},
+		{"trusted frontend's WebSocket", http.MethodGet, map[string]string{"Upgrade": "websocket", "Sec-Fetch-Site": "cross-site", "Origin": trusted}, 200},
+		{"a native WebSocket client", http.MethodGet, map[string]string{"Upgrade": "websocket"}, 200},
 	}
 
 	app := guardApp(trusted)

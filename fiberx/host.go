@@ -48,8 +48,8 @@ type HostGuardOptions struct {
 // .internal, .ts.net, the RFC 6761 test names, …).
 //
 // The host judged is [fiber.Ctx.Host], so X-Forwarded-Host counts only from a
-// proxy in TRUSTED_PROXIES. The Host header beside it must pass as well: a proxy
-// may relay the client's own X-Forwarded-Host.
+// proxy in TRUSTED_PROXIES. The Host header and every X-Forwarded-Host element
+// must pass as well: a proxy may relay or append to the client's own value.
 func HostGuard(o HostGuardOptions) fiber.Handler {
 	return newHostGuard(o, time.Now).handler()
 }
@@ -125,6 +125,17 @@ func (g *hostGuard) handler() fiber.Handler {
 		// relay as the client wrote it, so the Host beside it is judged too.
 		if own := c.Request().URI().Host(); len(own) > 0 && string(own) != raw && !g.allowed(c.Context(), string(own)) {
 			return g.refuse(string(own))
+		}
+		// A proxy that appends puts the client's value first and its own after,
+		// and c.Host() reads only the first, so every forwarded name must pass.
+		if c.IsProxyTrusted() {
+			for _, line := range c.Request().Header.PeekAll(fiber.HeaderXForwardedHost) {
+				for name := range strings.SplitSeq(string(line), ",") {
+					if name = strings.TrimSpace(name); name != "" && !g.allowed(c.Context(), name) {
+						return g.refuse(name)
+					}
+				}
+			}
 		}
 		return c.Next()
 	}

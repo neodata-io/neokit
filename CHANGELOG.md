@@ -5,6 +5,29 @@ Changes a service built on neokit could notice. Releases are minor tags only
 
 ## Unreleased
 
+### Security
+
+- **`httpc`: a zoned IPv6 literal no longer gets past the SSRF guard.**
+  `http://[::%25x]:8080/` passed `IsPrivateAddr` and `IsInternalAddr` and
+  reached loopback, directly or as a redirect target, because range checks
+  never match an address with a zone. Both policies and `GuardedTransport`
+  now judge the address without its zone, and `SafeAbsoluteURL` refuses a
+  host with one.
+- **`fiberx.HostGuard` judges every name in `X-Forwarded-Host`.** A proxy that
+  appends (Apache's default) sends the client's value first, and only that one
+  was checked, so `X-Forwarded-Host: localhost` still admitted any name.
+  v0.29.0 also said nginx's default was covered: it is not, since nginx sends
+  its upstream address as `Host`. Have the proxy set `Host` or
+  `X-Forwarded-Host` to the client's name (`proxy_set_header Host $host`).
+- **`fiberx.BindAndValidate` decodes JSON only, and answers 415 for any other
+  `Content-Type`.** Form, multipart and XML bodies were decoded too, matching
+  Go field names, so they could set a field tagged `json:"-"`.
+- **`fiberx.CrossOriginGuard` judges a WebSocket handshake like a write.** It is
+  a GET, so it passed, and CORS does not cover the socket it opens.
+- **`config.Load` errors name a field or file, never its content.** A value
+  that did not parse was quoted, credentials included, and a malformed `.env`
+  line quoted the rest of the file.
+
 ## v0.29.0 — 2026-12-20
 
 ### Security

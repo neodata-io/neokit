@@ -120,7 +120,8 @@ var ErrCrossOrigin = &APIError{
 // is the one Go's own net/http.CrossOriginProtection applies:
 //
 //   - GET, HEAD and OPTIONS pass — they must not change anything, and a
-//     preflight has to reach the CORS middleware;
+//     preflight has to reach the CORS middleware — except a WebSocket
+//     handshake, which opens a socket CORS does not cover and is judged below;
 //   - `Sec-Fetch-Site: same-origin` or `none` (typed, bookmarked) passes;
 //   - any other value passes only for a trusted origin;
 //   - with no `Sec-Fetch-Site` (an older browser), `Origin` must name this host
@@ -156,7 +157,10 @@ func CrossOriginGuard(trusted []string) fiber.Handler {
 	return func(c fiber.Ctx) error {
 		switch c.Method() {
 		case fiber.MethodGet, fiber.MethodHead, fiber.MethodOptions:
-			return c.Next()
+			// A WebSocket handshake is a GET, but CORS does not cover the socket.
+			if !strings.EqualFold(c.Get(fiber.HeaderUpgrade), "websocket") {
+				return c.Next()
+			}
 		}
 
 		origin := c.Get(fiber.HeaderOrigin)

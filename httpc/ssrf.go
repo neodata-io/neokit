@@ -45,7 +45,9 @@ type Policy func(ip netip.Addr) bool
 // itself — at dial time, prefer [GuardedTransport], which applies it for you
 // without the TOCTOU gap.
 func IsPrivateAddr(ip netip.Addr) bool {
-	ip = ip.Unmap()
+	// A zone names an interface, not a destination, and netip's range checks
+	// never match a zoned address.
+	ip = ip.Unmap().WithZone("")
 	if v4, ok := embeddedIPv4(ip); ok {
 		return IsPrivateAddr(v4)
 	}
@@ -71,7 +73,7 @@ func IsPrivateAddr(ip netip.Addr) bool {
 // It is the weaker guard, and deliberately so. Reach for it only when reaching
 // the LAN is the actual purpose; otherwise [IsPrivateAddr].
 func IsInternalAddr(ip netip.Addr) bool {
-	ip = ip.Unmap()
+	ip = ip.Unmap().WithZone("")
 	if v4, ok := embeddedIPv4(ip); ok {
 		return IsInternalAddr(v4)
 	}
@@ -200,7 +202,8 @@ func guardedDialer(deny Policy) *net.Dialer {
 			if err != nil {
 				return fmt.Errorf("%w: unparsable address %q", errGuard, host)
 			}
-			if deny(ip) {
+			// Stripped here too, so a caller-supplied Policy never sees a zone.
+			if deny(ip.WithZone("")) {
 				return fmt.Errorf("%w: refusing to fetch a private/internal address (%s)", errGuard, ip)
 			}
 			return nil
@@ -229,5 +232,7 @@ func SafeAbsoluteURL(raw string) bool {
 	}
 	// url.Parse accepts a bare "http:" with no authority; Hostname() is empty
 	// there, and an empty host is not something to dial.
-	return strings.TrimSpace(u.Hostname()) != ""
+	// A zone id ("[fe80::1%25eth0]") picks an interface; nothing public needs one.
+	host := strings.TrimSpace(u.Hostname())
+	return host != "" && !strings.Contains(host, "%")
 }

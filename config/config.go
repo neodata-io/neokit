@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"strings"
 
 	"github.com/caarlos0/env/v11"
 	"github.com/joho/godotenv"
@@ -95,21 +96,47 @@ type Base struct {
 // you ask, so a stray .env in a container image cannot change settings.
 func Load[T any](dotenv ...string) (T, error) {
 	for _, f := range dotenv {
-		if err := godotenv.Load(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		err := godotenv.Load(f)
+		var pathErr *fs.PathError
+		switch {
+		case err == nil, errors.Is(err, fs.ErrNotExist):
+		case errors.As(err, &pathErr):
 			var zero T
 			return zero, fmt.Errorf("load %s: %w", f, err)
+		default:
+			// godotenv quotes the file from the bad line on: every secret after a typo.
+			var zero T
+			return zero, fmt.Errorf("load %s: malformed: every line must be KEY=value", f)
 		}
 	}
 
 	cfg, err := env.ParseAs[T]()
 	if err != nil {
 		var zero T
-		// env's error names the offending field and the value it could not
-		// parse, which is what a developer needs; wrapping says where it came
-		// from. Deliberately NOT reflected over to recover the env var name —
-		// mapping Port to PORT is trivial for a reader, and reflection here
-		// would be exactly the magic this library exists to avoid.
-		return zero, fmt.Errorf("parse environment: %w", err)
+		return zero, fmt.Errorf("parse environment: %w", withoutValues(err))
 	}
 	return cfg, nil
+}
+
+// withoutValues names each field that did not parse but drops the value, which
+// may be a secret in the wrong variable or a URL with credentials.
+func withoutValues(err error) error {
+	var agg env.AggregateError
+	if !errors.As(err, &agg) {
+		return err
+	}
+	msgs := make([]string, len(agg.Errors))
+	for i, e := range agg.Errors {
+		var pe env.ParseError
+		if !errors.As(e, &pe) {
+			msgs[i] = e.Error()
+			continue
+		}
+		reason := "the value does not parse"
+		if pve, ok := errors.AsType[env.ParseValueError](pe.Err); ok {
+			reason = pve.Msg
+		}
+		msgs[i] = fmt.Sprintf("field %s (%s): %s", pe.Name, pe.Type, reason)
+	}
+	return errors.New(strings.Join(msgs, "; "))
 }
