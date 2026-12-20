@@ -10,5 +10,8 @@ func blockSize(st *syscall.Statfs_t) uint64 {
 	if st.Frsize > 0 {
 		return uint64(st.Frsize)
 	}
-	return uint64(st.Bsize) // kernels before 2.6 leave Frsize zero
+	if st.Bsize > 0 {
+		return uint64(st.Bsize) // kernels before 2.6 leave Frsize zero
+	}
+	return 0 // no usable unit: report zero free rather than guess
 }
