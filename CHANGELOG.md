@@ -5,6 +5,8 @@ Changes a service built on neokit could notice. Releases are minor tags only
 
 ## Unreleased
 
+## v0.32.0 — 2026-12-20
+
 ### Fixed
 
 - **`sqlitex.QueryOne` stops after the first row.** It stepped through the
