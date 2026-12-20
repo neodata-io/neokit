@@ -5,6 +5,8 @@ Changes a service built on neokit could notice. Releases are minor tags only
 
 ## Unreleased
 
+## v0.29.0 — 2026-12-20
+
 ### Security
 
 - **`app`: without `METRICS_TOKEN`, `/metrics` answers only host names the
@@ -17,6 +19,11 @@ Changes a service built on neokit could notice. Releases are minor tags only
   does not overwrite that header (nginx by default) relays the client's own, so
   `X-Forwarded-Host: localhost` admitted any name. A proxy that sends the
   upstream a public name as `Host` now needs that name in `ALLOWED_HOSTS` too.
+
+### Docs
+
+- `docs/using-neokit.md` gains rows for the host allow-list and the `/metrics`
+  guard, so a service stops writing its own.
 
 ## v0.28.0 — 2026-12-18
 
