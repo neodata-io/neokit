@@ -47,7 +47,7 @@ change between `v0.x.0` tags.
 | `time.Now()` in domain code or a test | take a `Now() time.Time` dependency: `clock.RealClock{}` and `clock.NewFake(t)` |
 | `c.Status(…).JSON(fiber.Map{"error": …})` | `return` an error: `errs.ErrNotFound`, `errs.ErrInvalidInput`, `errs.ErrConflict`, a `*fiberx.APIError`, or `a.Errors.Fail(c, status, public, cause)` |
 | your own `ErrNotFound` | `var ErrNotFound = errs.ErrNotFound`: a copy never matches `errors.Is` and renders as 500 |
-| parse + validate a body by hand | `fiberx.BindAndValidate(c, v, &req)` with one `fiberx.NewValidator()` |
+| parse + validate a body by hand | `fiberx.BindAndValidate(c, v, &req)` with one `fiberx.NewValidator()`; JSON only, any other `Content-Type` answers 415 |
 | `c.Params("id")` for an opaque id | `fiberx.PathParam(c, "id")`: percent-escapes decoded, `""` for a malformed one (still not a copy) |
 | 201 with a `Location` | `fiberx.Created(c, fiberx.MemberURL(c, id), body)` |
 | ETags, `If-None-Match`, `If-Match` | `fiberx.NotModified`, `fiberx.SendWithETag`, `fiberx.CheckIfMatch`, `fiberx.SetVersionETag` |

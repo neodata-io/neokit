@@ -15,8 +15,15 @@ import (
 // NOT write the response itself. Writing here and returning the JSON call's nil
 // error silently defeated the caller's `if err != nil` guard, so the handler ran
 // on invalid/zero-value input and overwrote the 400.
+//
+// The body must be application/json; anything else answers 415. Form, multipart
+// and XML decoders ignore json tags, so they could set a field tagged `json:"-"`.
 func BindAndValidate(c fiber.Ctx, v *validator.Validate, req any) error {
-	if err := c.Bind().Body(req); err != nil {
+	mediaType, _, _ := strings.Cut(c.Get(fiber.HeaderContentType), ";")
+	if !strings.EqualFold(strings.TrimSpace(mediaType), fiber.MIMEApplicationJSON) {
+		return &APIError{Status: fiber.StatusUnsupportedMediaType, Code: "unsupported_media_type", Message: "the request body must be JSON"}
+	}
+	if err := c.Bind().JSON(req); err != nil {
 		return &APIError{Status: fiber.StatusBadRequest, Code: "invalid_body", Message: "invalid request body"}
 	}
 	// The validator takes only a struct; a slice or array is checked element by

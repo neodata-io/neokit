@@ -1,9 +1,11 @@
 package httpc_test
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -276,7 +278,8 @@ func TestGuardedTransportBoundsItsConnections(t *testing.T) {
 }
 
 // The rule the IPv6 handling must keep: wrapping an IPv4 address in a mapped,
-// NAT64 or 6to4 form never makes it more reachable than the address itself.
+// NAT64 or 6to4 form, zoned or not, never makes it more reachable than the
+// address itself.
 func FuzzAnEmbeddedIPv4IsJudgedLikeTheAddressItself(f *testing.F) {
 	for _, seed := range [][4]byte{{127, 0, 0, 1}, {169, 254, 169, 254}, {10, 0, 0, 5}, {100, 64, 0, 1}, {8, 8, 8, 8}, {0, 0, 0, 0}} {
 		f.Add(seed[0], seed[1], seed[2], seed[3])
@@ -295,6 +298,87 @@ func FuzzAnEmbeddedIPv4IsJudgedLikeTheAddressItself(f *testing.F) {
 			if got, want := httpc.IsInternalAddr(ip), httpc.IsInternalAddr(v4); got != want {
 				t.Errorf("IsInternalAddr(%s %s) = %v, but %s is %v", form, ip, got, v4, want)
 			}
+			if zoned := ip.WithZone("z"); httpc.IsPrivateAddr(zoned) != httpc.IsPrivateAddr(ip) || httpc.IsInternalAddr(zoned) != httpc.IsInternalAddr(ip) {
+				t.Errorf("a zone changed the verdict on %s %s", form, ip)
+			}
 		}
 	})
+}
+
+// A zone id names an interface, not a destination: netip's range checks skip any
+// zoned address, so the policies must judge the address without it.
+func TestAZoneNeverMakesAnAddressMoreReachable(t *testing.T) {
+	for _, raw := range []string{
+		"::", "::1", "fe80::1", "fd00::1", "fd00:ec2::254", "fec0::1", "2001::1",
+		"64:ff9b::a9fe:a9fe", "64:ff9b::a00:1", "2002:7f00:1::", "::127.0.0.1",
+		"2606:4700:4700::1111",
+	} {
+		ip := netip.MustParseAddr(raw)
+		for _, zone := range []string{"x", "1", "eth0", "lo0"} {
+			zoned := ip.WithZone(zone)
+			if got, want := httpc.IsPrivateAddr(zoned), httpc.IsPrivateAddr(ip); got != want {
+				t.Errorf("IsPrivateAddr(%s) = %v, but %s is %v", zoned, got, ip, want)
+			}
+			if got, want := httpc.IsInternalAddr(zoned), httpc.IsInternalAddr(ip); got != want {
+				t.Errorf("IsInternalAddr(%s) = %v, but %s is %v", zoned, got, ip, want)
+			}
+		}
+	}
+}
+
+// listenIPv6Loopback serves "secret" on [::1], or skips where the host has no IPv6.
+func listenIPv6Loopback(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("no IPv6 loopback: %v", err)
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte("secret"))
+	}))
+	srv.Listener = ln
+	srv.Start()
+	t.Cleanup(srv.Close)
+	return strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+}
+
+// A connect to "::" lands on loopback, with or without a zone attached to it.
+func TestGuardedTransportRefusesAZonedUnspecifiedAddress(t *testing.T) {
+	port := listenIPv6Loopback(t)
+	for _, policy := range []httpc.Policy{httpc.IsPrivateAddr, httpc.IsInternalAddr} {
+		client := &http.Client{Transport: httpc.GuardedTransport(policy)}
+		for _, host := range []string{"[::%25x]", "[::%251]", "[::%25lo0]"} {
+			resp, err := client.Get("http://" + host + ":" + port + "/")
+			if err == nil {
+				resp.Body.Close()
+				t.Errorf("GET %s reached loopback through the guard (status %d)", host, resp.StatusCode)
+			}
+		}
+	}
+}
+
+func TestGuardedTransportRefusesARedirectToAZonedAddress(t *testing.T) {
+	port := listenIPv6Loopback(t)
+	// The redirecting host is itself loopback, so let the policy allow it and
+	// deny only what the zoned target hides.
+	allowV4 := func(ip netip.Addr) bool { return !ip.Is4() && httpc.IsInternalAddr(ip) }
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://[::%25x]:"+port+"/", http.StatusFound)
+	}))
+	defer redirect.Close()
+
+	client := &http.Client{Transport: httpc.GuardedTransport(allowV4)}
+	resp, err := client.Get(redirect.URL)
+	if err == nil {
+		resp.Body.Close()
+		t.Fatalf("redirect to a zoned unspecified address was followed (status %d)", resp.StatusCode)
+	}
+}
+
+func TestSafeAbsoluteURLRefusesAZonedHost(t *testing.T) {
+	for _, raw := range []string{"http://[::%25x]:8080/", "http://[fe80::1%25eth0]/", "https://[::1%251]/a"} {
+		if httpc.SafeAbsoluteURL(raw) {
+			t.Errorf("SafeAbsoluteURL(%q) = true, want false", raw)
+		}
+	}
 }

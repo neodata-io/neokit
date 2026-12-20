@@ -177,8 +177,9 @@ one that ships without them.
   Content-Security-Policy that lets a browser render nothing.
 - **Writes from another site are refused.** A browser labels each request with
   where it came from; a state-changing one from another origin answers
-  `403 cross_origin` unless that origin is in `CORS_ORIGINS`. No token, no
-  state — the rule is Go's own `net/http.CrossOriginProtection`. This is what
+  `403 cross_origin` unless that origin is in `CORS_ORIGINS`, and so is a
+  WebSocket handshake, which CORS does not cover. No token, no state — the rule
+  is Go's own `net/http.CrossOriginProtection`. This is what
   protects a service with *no* login on a private network, which any page its
   users visit can otherwise reach through their browser.
 - **Only names the service can own are answered.** A page can point its own
@@ -187,8 +188,12 @@ one that ships without them.
   address, `localhost`, a single label or a private suffix (`.lan`, `.local`,
   `.home.arpa`, `.internal`, `.ts.net`, …) answers `403 host_not_allowed`
   unless `ALLOWED_HOSTS` names it. A service reached by a public domain sets
-  `ALLOWED_HOSTS=app.example.com`. Behind `TRUSTED_PROXIES` both `Host` and
-  `X-Forwarded-Host` must pass, so have the proxy set them rather than relay them.
+  `ALLOWED_HOSTS=app.example.com`. Behind `TRUSTED_PROXIES`, `Host` and every
+  name in `X-Forwarded-Host` must pass, so have the proxy overwrite them with the
+  name the client asked for (nginx: `proxy_set_header Host $host` and
+  `proxy_set_header X-Forwarded-Host $host`). A proxy that sends its upstream
+  address as `Host` and relays the client's `X-Forwarded-Host` — nginx's default
+  — leaves the guard nothing to judge.
 - **Bounded requests**: 1 MiB bodies, 16 KB of headers, a deadline for sending
   one.
 - **Errors say nothing they should not**: a public sentence and a stable code;
