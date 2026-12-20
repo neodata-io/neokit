@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -89,11 +88,11 @@ func Open(path string, migrate func(*sql.DB) error) (*sql.DB, error) {
 
 // createPrivate creates the database file 0600 if it does not exist. SQLite
 // would create it 0644, and gives the WAL and SHM files the database's mode.
+// No O_EXCL: it reports a dangling symlink as existing, and O_CREATE alone
+// leaves an existing file's mode alone. Read-only, so a file this process may
+// not write is still left to SQLite to report.
 func createPrivate(path string) error {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
-	if errors.Is(err, fs.ErrExist) {
-		return nil
-	}
+	f, err := os.OpenFile(path, os.O_RDONLY|os.O_CREATE, 0o600)
 	if err != nil {
 		return err
 	}

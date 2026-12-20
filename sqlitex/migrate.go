@@ -1,5 +1,6 @@
-// Package sqlitex provides SQLite operational helpers — a forward-only
-// migration runner and a consistent snapshot — with no schema of its own.
+// Package sqlitex opens a SQLite database with server settings and adds the
+// helpers around it: transactions, query and exec helpers, a forward-only
+// migration runner and a consistent snapshot. It has no schema of its own.
 package sqlitex
 
 import (
@@ -63,6 +64,10 @@ func MigrateContext(ctx context.Context, db *sql.DB, migrations []Migration) err
 	if version > len(migrations) {
 		return fmt.Errorf("%w: database is at version %d, this build knows %d migrations",
 			ErrSchemaFromTheFuture, version, len(migrations))
+	}
+	// The header field is signed; a negative one was set by something else.
+	if version < 0 {
+		return fmt.Errorf("sqlitex: database is at version %d, which no migration runner writes", version)
 	}
 
 	for i := version; i < len(migrations); i++ {

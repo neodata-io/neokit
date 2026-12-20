@@ -186,6 +186,38 @@ func TestOpenCreatesAPrivateDatabase(t *testing.T) {
 	}
 }
 
+// A path that is a symlink into a volume not yet populated: SQLite would
+// create the target itself, at 0644, and the WAL and SHM files with it.
+func TestOpenCreatesAPrivateDatabaseThroughADanglingSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no unix permission bits")
+	}
+	dir := t.TempDir()
+	vol := filepath.Join(dir, "volume")
+	if err := os.Mkdir(vol, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(vol, "app.db")
+	link := filepath.Join(dir, "app.db")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sqlitex.Open(link, nil)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE t (id INTEGER)`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	// SQLite resolves the link, so the WAL and SHM sit next to the target.
+	for _, f := range []string{target, target + "-wal", target + "-shm"} {
+		if got := perm(t, f); got != 0o600 {
+			t.Errorf("%s is %o, want 600", filepath.Base(f), got)
+		}
+	}
+}
+
 // An operator who opened these up did so on purpose.
 func TestOpenLeavesAnExistingDatabasesModeAlone(t *testing.T) {
 	if runtime.GOOS == "windows" {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -80,6 +81,30 @@ func TestInTxRollsBackOnPanicAndRepanics(t *testing.T) {
 	// The write lock was released: another write goes through at once.
 	if _, err := db.Exec(`INSERT INTO t VALUES (2)`); err != nil {
 		t.Errorf("write after the panic: %v", err)
+	}
+}
+
+// t.FailNow or require.* inside fn exits the goroutine without a panic; the
+// transaction must still be rolled back, or it keeps the write lock.
+func TestInTxRollsBackWhenFnExitsTheGoroutine(t *testing.T) {
+	db := txDB(t)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = InTx(t.Context(), db, nil, func(tx *sql.Tx) error {
+			_, _ = tx.Exec(`INSERT INTO t VALUES (1)`)
+			runtime.Goexit()
+			return nil
+		})
+	}()
+	<-done
+	if n := rowCount(t, db); n != 0 {
+		t.Errorf("rows = %d after Goexit, want 0", n)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := db.ExecContext(ctx, `INSERT INTO t VALUES (2)`); err != nil {
+		t.Errorf("write after Goexit: %v", err)
 	}
 }
 
