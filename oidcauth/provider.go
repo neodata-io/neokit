@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
@@ -23,12 +24,28 @@ type Provider struct {
 	cfg  Config
 	http *http.Client
 
-	// Discovery is fetched once and reused. The mutex is held across the network
-	// call so a burst of logins on a cold start makes one request rather than N.
-	// Login is rare and bounded by ctx, so the contention does not matter.
-	mu       sync.Mutex
-	provider *gooidc.Provider
+	// Discovery is fetched once and reused. Callers that arrive while it is in
+	// flight wait for it, each up to its own deadline; a failure is remembered for
+	// discoveryRetryAfter so a down provider is not asked once per login.
+	mu          sync.Mutex
+	provider    *gooidc.Provider
+	inflight    *discovery
+	failed      error
+	failedUntil time.Time
+	now         func() time.Time
 }
+
+// discovery is one fetch that several callers wait on. Its fields are written
+// before done closes.
+type discovery struct {
+	done   chan struct{}
+	prov   *gooidc.Provider
+	err    error
+	gaveUp bool // the fetching caller's context ended: not the provider's failure
+}
+
+// discoveryRetryAfter is how long a failed discovery is remembered.
+const discoveryRetryAfter = 5 * time.Second
 
 // New builds a provider. A config with none of the four required fields is no
 // login, (nil, nil); one with some but not all is an error naming the blanks,
@@ -50,7 +67,7 @@ func New(cfg Config) (*Provider, error) {
 	if client == nil {
 		client = httpc.NewHTTPClient(httpc.HTTPOptions{Timeout: DefaultHTTPTimeout})
 	}
-	return &Provider{cfg: cfg, http: client}, nil
+	return &Provider{cfg: cfg, http: client, now: time.Now}, nil
 }
 
 // Config returns the normalized configuration. The client secret is included —
@@ -81,17 +98,52 @@ func (p *Provider) CookieSecure() bool {
 
 // discover resolves and caches the provider metadata.
 func (p *Provider) discover(ctx context.Context) (*gooidc.Provider, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.provider != nil {
-		return p.provider, nil
+	for {
+		p.mu.Lock()
+		if prov := p.provider; prov != nil {
+			p.mu.Unlock()
+			return prov, nil
+		}
+		if err := p.failed; err != nil && p.now().Before(p.failedUntil) {
+			p.mu.Unlock()
+			return nil, err
+		}
+		if d := p.inflight; d != nil {
+			p.mu.Unlock()
+			select {
+			case <-d.done:
+				if d.gaveUp {
+					continue // its caller left; this one may still want an answer
+				}
+				return d.prov, d.err
+			case <-ctx.Done():
+				return nil, discoveryErr(ctx.Err())
+			}
+		}
+		d := &discovery{done: make(chan struct{}), err: ErrDiscoveryFailed}
+		p.inflight = d
+		p.mu.Unlock()
+		p.lead(ctx, d)
+		return d.prov, d.err
 	}
-	prov, err := p.fetchDiscovery(ctx)
-	if err != nil {
-		return nil, err
-	}
-	p.provider = prov
-	return prov, nil
+}
+
+// lead runs the fetch others wait on, and always releases them, even on a panic.
+func (p *Provider) lead(ctx context.Context, d *discovery) {
+	defer func() {
+		p.mu.Lock()
+		p.inflight = nil
+		switch {
+		case d.prov != nil:
+			p.provider, p.failed = d.prov, nil
+		case !d.gaveUp:
+			p.failed, p.failedUntil = d.err, p.now().Add(discoveryRetryAfter)
+		}
+		p.mu.Unlock()
+		close(d.done)
+	}()
+	d.prov, d.err = p.fetchDiscovery(ctx)
+	d.gaveUp = d.err != nil && ctx.Err() != nil
 }
 
 // fetchDiscovery fetches the discovery document, also accepting the issuer when

@@ -37,6 +37,13 @@ var ErrTokenNotAllowed = &fiberx.APIError{
 	Message: "this can only be done from a browser session",
 }
 
+// errSignInAgain refuses a token whose sign-in is too old, or of unknown age,
+// to bound how long the token would keep its groups.
+var errSignInAgain = &fiberx.APIError{
+	Status: fiber.StatusForbidden, Code: "sign_in_again",
+	Message: "sign in again to make an API token",
+}
+
 // errTooManyTokens is [apitoken.ErrTooMany] as a response.
 var errTooManyTokens = &fiberx.APIError{
 	Status: fiber.StatusConflict, Code: "too_many_tokens",
@@ -371,6 +378,11 @@ func (g *Gate) createToken() fiber.Handler {
 		}
 
 		now := g.now().UTC().Truncate(time.Second)
+		signedIn, _ := c.Locals(signedInKey{}).(time.Time)
+		expires, ok := g.tokenExpiry(now, signedIn, req.ExpiresInDays)
+		if !ok {
+			return errSignInAgain
+		}
 		secret, hash := apitoken.NewSecret(g.tokenPrefix)
 		token := apitoken.Token{
 			ID:          apitoken.NewID(),
@@ -381,7 +393,7 @@ func (g *Gate) createToken() fiber.Handler {
 			DisplayName: id.Name,
 			Groups:      id.Groups,
 			CreatedAt:   now,
-			ExpiresAt:   g.tokenExpiry(now, req.ExpiresInDays),
+			ExpiresAt:   expires,
 		}
 		if err := g.tokens.CreateToken(c.Context(), token, hash); err != nil {
 			if errors.Is(err, apitoken.ErrTooMany) {
@@ -397,21 +409,26 @@ func (g *Gate) createToken() fiber.Handler {
 }
 
 // tokenExpiry is when a token made at now stops working: what was asked for,
-// never past what the deployment allows. Nil means it does not expire.
-func (g *Gate) tokenExpiry(now time.Time, days *int) *time.Time {
+// never past TokenMaxAge after signedIn, whose groups it copies. Nil means it
+// does not expire; false means no token may be made from that sign-in.
+func (g *Gate) tokenExpiry(now, signedIn time.Time, days *int) (*time.Time, bool) {
 	var expires time.Time
 	if days != nil {
 		expires = now.Add(time.Duration(*days) * 24 * time.Hour)
 	}
 	if g.tokenMaxAge > 0 {
-		if latest := now.Add(g.tokenMaxAge); expires.IsZero() || expires.After(latest) {
+		latest := signedIn.Add(g.tokenMaxAge).Truncate(time.Second)
+		if signedIn.IsZero() || !latest.After(now) {
+			return nil, false
+		}
+		if expires.IsZero() || expires.After(latest) {
 			expires = latest
 		}
 	}
 	if expires.IsZero() {
-		return nil
+		return nil, true
 	}
-	return &expires
+	return &expires, true
 }
 
 // deleteMyToken revokes one of the caller's tokens. It takes effect at once,

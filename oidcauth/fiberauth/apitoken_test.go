@@ -51,6 +51,9 @@ type tokenRig struct {
 	a      *neoapp.App
 	g      *Gate
 	tokens *spyTokens
+
+	sessions *memStore
+	signedIn time.Time // when memberCookie's session signed in
 }
 
 const (
@@ -78,6 +81,7 @@ func newTokenRig(t *testing.T, provider **oidcauth.Provider, adjust ...func(*Opt
 	week := time.Now().UTC().Add(7 * 24 * time.Hour)
 	sessions := newMemStore()
 	member := liveSession(false)
+	member.CreatedAt = member.CreatedAt.Truncate(time.Second)
 	member.ExpiresAt = week
 	sessions.put(memberCookie, member)
 	owner := liveSession(true)
@@ -117,7 +121,7 @@ func newTokenRig(t *testing.T, provider **oidcauth.Provider, adjust ...func(*Opt
 	a.API.Get("/member", g.RequireAuth(), who)
 	a.API.Get("/admin", g.RequireOwner(), who)
 	a.API.Post("/secrets", RefuseAPIToken, g.RequireOwner(), who)
-	return &tokenRig{t: t, a: a, g: g, tokens: tokens}
+	return &tokenRig{t: t, a: a, g: g, tokens: tokens, sessions: sessions, signedIn: member.CreatedAt}
 }
 
 // call sends one request. cookie and bearer are each optional.
@@ -485,12 +489,14 @@ func TestTokenLifetimeIsWhatWasAskedNeverPastTheMaximum(t *testing.T) {
 		maxAge time.Duration
 		ask    any // expiresInDays, or nil
 		want   time.Duration
+		// The maximum counts from the sign-in whose groups the token copies.
+		fromSignIn bool
 	}{
-		{"nothing asked, no maximum", -1, nil, 0},
-		{"asked, no maximum", -1, 30, 30 * day},
-		{"nothing asked, a maximum", 90 * day, nil, 90 * day},
-		{"asked for less than the maximum", 90 * day, 7, 7 * day},
-		{"asked for more than the maximum", 90 * day, 365, 90 * day},
+		{"nothing asked, no maximum", -1, nil, 0, false},
+		{"asked, no maximum", -1, 30, 30 * day, false},
+		{"nothing asked, a maximum", 90 * day, nil, 90 * day, true},
+		{"asked for less than the maximum", 90 * day, 7, 7 * day, false},
+		{"asked for more than the maximum", 90 * day, 365, 90 * day, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -510,9 +516,12 @@ func TestTokenLifetimeIsWhatWasAskedNeverPastTheMaximum(t *testing.T) {
 			if made.ExpiresAt == nil {
 				t.Fatal("expiresAt is missing")
 			}
-			created, _ := time.Parse(time.RFC3339, made.CreatedAt)
+			from, _ := time.Parse(time.RFC3339, made.CreatedAt)
+			if tc.fromSignIn {
+				from = r.signedIn
+			}
 			expires, _ := time.Parse(time.RFC3339, *made.ExpiresAt)
-			if got := expires.Sub(created); got != tc.want {
+			if got := expires.Sub(from); got != tc.want {
 				t.Errorf("lifetime = %s, want %s", got, tc.want)
 			}
 		})

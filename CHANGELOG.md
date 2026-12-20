@@ -5,6 +5,22 @@ Changes a service built on neokit could notice. Releases are minor tags only
 
 ## Unreleased
 
+### Security
+
+- **`fiberauth`: a token's lifetime counts from its maker's sign-in, not from
+  when it was made.** A token copies the groups of that sign-in, so one minted
+  on day 29 of a session kept day-0 rights until day 59. It now ends at most
+  `TokenMaxAge` after the sign-in, and a session older than that, or one whose
+  sign-in time is unknown, gets `403 sign_in_again` instead of a token.
+
+### Fixed
+
+- **`oidcauth`: logins no longer queue behind a failing discovery.** Discovery
+  held a lock across the network call and never remembered a failure, so with
+  the provider down every login and logout waited out the client timeout in
+  turn. Callers now share the one request in flight, each up to its own
+  deadline, and a failure is remembered for five seconds.
+
 ## v0.30.0 — 2026-12-20
 
 ### Security

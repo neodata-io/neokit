@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,8 +61,8 @@ func TestATokenKeepsStaleRightsNoLongerThanASessionUnlessToldOtherwise(t *testin
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	sessionCap := oidcauth.DefaultPolicy().MaxLifetime
 
-	got := tokenGate(t, 0).tokenExpiry(now, nil)
-	if got == nil || got.After(now.Add(sessionCap)) {
+	got, ok := tokenGate(t, 0).tokenExpiry(now, now, nil)
+	if !ok || got == nil || got.After(now.Add(sessionCap)) {
 		t.Errorf("expiry with TokenMaxAge unset = %v, want no later than %v", got, now.Add(sessionCap))
 	}
 }
@@ -69,7 +70,58 @@ func TestATokenKeepsStaleRightsNoLongerThanASessionUnlessToldOtherwise(t *testin
 func TestANegativeTokenMaxAgeLetsATokenLiveForever(t *testing.T) {
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 
-	if got := tokenGate(t, -1).tokenExpiry(now, nil); got != nil {
+	if got, ok := tokenGate(t, -1).tokenExpiry(now, time.Time{}, nil); !ok || got != nil {
 		t.Errorf("expiry with a negative TokenMaxAge = %v, want none", got)
+	}
+}
+
+// signInSession stores a member session that signed in at signedIn and stays
+// live for a week, and returns its cookie.
+func (r *tokenRig) signInSession(signedIn time.Time) string {
+	sess := liveSession(false)
+	sess.ID = "sess-old"
+	sess.CreatedAt = signedIn
+	sess.ExpiresAt = time.Now().UTC().Add(7 * 24 * time.Hour)
+	return r.sessions.put("old-session", sess)
+}
+
+// A token copies the groups of the sign-in it was made from, so it must not
+// outlive what that sign-in could: minted late in a session, it ends with it.
+func TestATokenEndsNoLaterThanTheSignInItCopiesCouldLast(t *testing.T) {
+	r := newTokenRig(t, nil)
+	signedIn := time.Now().UTC().Add(-29 * 24 * time.Hour).Truncate(time.Second)
+	made := r.mint(r.signInSession(signedIn), "ci")
+
+	if made.ExpiresAt == nil {
+		t.Fatal("expiresAt is missing")
+	}
+	expires, _ := time.Parse(time.RFC3339, *made.ExpiresAt)
+	if latest := signedIn.Add(DefaultTokenMaxAge); expires.After(latest) {
+		t.Errorf("expiresAt = %s, want no later than %s (sign-in + TokenMaxAge)", expires, latest)
+	}
+}
+
+func TestASignInTooOldForAnyTokenIsAskedToSignInAgain(t *testing.T) {
+	r := newTokenRig(t, nil, func(o *Options) { o.TokenMaxAge = 24 * time.Hour })
+	cookie := r.signInSession(time.Now().UTC().Add(-48 * time.Hour))
+
+	resp := r.call(http.MethodPost, r.g.MyTokensPath(), cookie, "", map[string]any{"name": "ci"})
+	if body := text(t, resp); resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "sign_in_again") {
+		t.Errorf("status = %d, body = %s; want 403 sign_in_again", resp.StatusCode, body)
+	}
+}
+
+// Unknown fails closed: with no sign-in time there is nothing to bound the
+// token's copied groups by, unless tokens are meant never to expire.
+func TestAnUnknownSignInTimeMintsOnlyANeverExpiringToken(t *testing.T) {
+	r := newTokenRig(t, nil)
+	resp := r.call(http.MethodPost, r.g.MyTokensPath(), r.signInSession(time.Time{}), "", map[string]any{"name": "ci"})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("with a maximum: status = %d, want 403", resp.StatusCode)
+	}
+
+	forever := newTokenRig(t, nil, func(o *Options) { o.TokenMaxAge = -1 })
+	if made := forever.mint(forever.signInSession(time.Time{}), "ci"); made.ExpiresAt != nil {
+		t.Errorf("with no maximum: expiresAt = %s, want none", *made.ExpiresAt)
 	}
 }
