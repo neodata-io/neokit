@@ -5,6 +5,8 @@ Changes a service built on neokit could notice. Releases are minor tags only
 
 ## Unreleased
 
+## v0.31.0 — 2026-12-20
+
 ### Security
 
 - **`fiberauth`: a token's lifetime counts from its maker's sign-in, not from
