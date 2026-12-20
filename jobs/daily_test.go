@@ -259,6 +259,78 @@ func TestDailyRunsOnceWhenTheClockStepsBack(t *testing.T) {
 	})
 }
 
+// A board without a battery clock boots hours behind and NTP steps it forward.
+// One timer armed for the whole wait fired late by the size of the step.
+func TestDailyFiresOnTimeAfterTheClockStepsForward(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		base := time.Date(2026, 3, 1, 18, 0, 0, 0, time.UTC) // 14 h before 08:00
+		var skew atomic.Int64
+		clock := func() time.Time {
+			return base.Add(time.Since(start) + time.Duration(skew.Load()))
+		}
+		fired := make(chan time.Time, 1)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go Daily{
+			Name: "digest", Hour: 8, Log: quiet(), Now: clock,
+			Do: func(context.Context) error { fired <- clock(); return nil },
+		}.Run(ctx)
+
+		time.Sleep(time.Minute)
+		skew.Store(int64(13 * time.Hour)) // now 07:01
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		select {
+		case at := <-fired:
+			want := time.Date(2026, 3, 2, 8, 0, 0, 0, time.UTC)
+			if at.Before(want) || at.Sub(want) > time.Minute {
+				t.Errorf("fired at %s, want within a minute of %s", at, want)
+			}
+		default:
+			t.Errorf("not fired by %s, want 08:00", clock())
+		}
+		cancel()
+		synctest.Wait()
+	})
+}
+
+// OnError is part of the run the loop survives: a panic in it must not end Run,
+// and it gets a context that is still live after the run timed out.
+func TestDailyOnErrorIsGuardedAndGetsALiveContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		base := time.Date(2026, 3, 1, 7, 59, 0, 0, time.UTC)
+		clock := func() time.Time { return base.Add(time.Since(start)) }
+		var calls atomic.Int64
+		var live atomic.Int64
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go Daily{
+			Name: "digest", Hour: 8, Timeout: time.Second, Log: quiet(), Now: clock,
+			Do: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() },
+			OnError: func(ctx context.Context, err error) {
+				calls.Add(1)
+				if ctx.Err() == nil {
+					live.Add(1)
+				}
+				panic("handler bug")
+			},
+		}.Run(ctx)
+
+		time.Sleep(49 * time.Hour)
+		synctest.Wait()
+		if got := calls.Load(); got != 3 {
+			t.Errorf("OnError ran %d times in three days, want 3", got)
+		}
+		if got := live.Load(); got != calls.Load() {
+			t.Errorf("OnError got a live context %d of %d times", got, calls.Load())
+		}
+		cancel()
+		synctest.Wait()
+	})
+}
+
 func TestDailyDoesNotRunAfterCancellation(t *testing.T) {
 	var runs atomic.Int64
 	ctx, cancel := context.WithCancel(t.Context())

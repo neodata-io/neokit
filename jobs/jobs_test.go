@@ -143,6 +143,57 @@ func TestPanicInDoDoesNotEndTheLoop(t *testing.T) {
 	waitFor(t, func() bool { return runs.Load() >= 3 }, "ticks after the panicking one")
 }
 
+// The handler records or alerts with the ctx it is given; after a timeout the
+// run's own context is already done, so it must get the loop's.
+func TestOnErrorGetsALiveContextAfterATimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		got := make(chan error, 1)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go Job{
+			Name: "t", Every: time.Hour, Timeout: time.Second, RunAtStart: true, Log: quiet(),
+			Do:      func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() },
+			OnError: func(ctx context.Context, _ error) { got <- ctx.Err() },
+		}.Run(ctx)
+		if err := <-got; err != nil {
+			t.Errorf("OnError's ctx.Err() = %v, want a live context", err)
+		}
+		cancel()
+		synctest.Wait()
+	})
+}
+
+// A bug in the error handler must not stop the schedule any more than one in Do.
+func TestAPanicInOnErrorDoesNotEndTheLoop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var runs atomic.Int64
+		ended := make(chan struct{})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			defer close(ended)
+			defer func() { _ = recover() }()
+			Job{
+				Name: "t", Every: time.Minute, RunAtStart: true, Log: quiet(),
+				Do:      func(context.Context) error { runs.Add(1); return errors.New("boom") },
+				OnError: func(context.Context, error) { panic("handler bug") },
+			}.Run(ctx)
+		}()
+		time.Sleep(10*time.Minute + time.Second)
+		synctest.Wait()
+		if got := runs.Load(); got != 11 {
+			t.Errorf("runs = %d in ten minutes, want 11", got)
+		}
+		select {
+		case <-ended:
+			t.Error("Run ended before its context was cancelled")
+		default:
+		}
+		cancel()
+		synctest.Wait()
+	})
+}
+
 func TestOnErrorReceivesTheFailure(t *testing.T) {
 	want := errors.New("upstream down")
 	got := make(chan error, 1)

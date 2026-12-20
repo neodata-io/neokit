@@ -51,6 +51,9 @@ type Job struct {
 	// key. A caller whose upstream is expected to be down sometimes uses this to
 	// demote the noise — a job that ticks all day would otherwise emit an
 	// identical warning on every tick for as long as the upstream is out.
+	//
+	// It gets the loop's context, live even when the run timed out, and a panic
+	// in it is recovered like one in Do.
 	OnError func(ctx context.Context, err error)
 
 	// Log receives the job's own diagnostics. Nil means slog.Default().
@@ -119,24 +122,33 @@ func (j Job) Start(ctx context.Context) {
 // RunAtStart/ticker phase; recovering here keeps the loop's own state and simply
 // skips the one run.
 func (j Job) tick(ctx context.Context) {
-	if j.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, j.Timeout)
-		defer cancel()
-	}
+	runTick(ctx, j.Name, j.Timeout, j.Do, j.OnError, func(err error) {
+		j.logger().WarnContext(ctx, "background job failed", "job", j.Name, slog.Any("error", err))
+	})
+}
 
-	var err error
-	if panicked := safe.Do("job:"+j.Name, func() { err = j.Do(ctx) }); panicked {
-		return // already logged with a stack trace by safe.Do
-	}
-	if err == nil {
-		return
-	}
-	if j.OnError != nil {
-		j.OnError(ctx, err)
-		return
-	}
-	j.logger().WarnContext(ctx, "background job failed", "job", j.Name, slog.Any("error", err))
+// runTick is one guarded run for Job and Daily. The error handler gets ctx,
+// not the run's: after a timeout that one is already done.
+func runTick(ctx context.Context, name string, timeout time.Duration,
+	do func(context.Context) error, onError func(context.Context, error), warn func(error),
+) {
+	// A panic in do or in the handler is logged with a stack trace by safe.Do.
+	safe.Do("job:"+name, func() {
+		runCtx := ctx
+		if timeout > 0 {
+			var cancel context.CancelFunc
+			runCtx, cancel = context.WithTimeout(ctx, timeout)
+			defer cancel()
+		}
+		err := do(runCtx)
+		switch {
+		case err == nil:
+		case onError != nil:
+			onError(ctx, err)
+		default:
+			warn(err)
+		}
+	})
 }
 
 func (j Job) logger() *slog.Logger {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"path/filepath"
 )
 
 // SnapshotTo writes a consistent, compacted copy of db to dst using SQLite's
@@ -18,6 +19,12 @@ import (
 // dst must not exist. It is created 0600 and removed again if the snapshot
 // fails. It is not synced to disk; a caller that needs that does it.
 func SnapshotTo(ctx context.Context, db *sql.DB, dst string) error {
+	// A connection from Open reads a name starting "file:" as a URI; an
+	// absolute path never does, so VACUUM INTO writes the file created here.
+	dst, err := filepath.Abs(dst)
+	if err != nil {
+		return fmt.Errorf("snapshot database: %w", err)
+	}
 	// Created here rather than by SQLite, which would make it 0644. Exclusive,
 	// so a failure can remove it knowing it is ours. VACUUM INTO accepts an
 	// empty target.
