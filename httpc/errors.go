@@ -3,6 +3,7 @@ package httpc
 import (
 	"errors"
 	"net/http"
+	"unicode/utf8"
 )
 
 // ErrAlreadyExists is the shared sentinel an API client returns (typically
@@ -23,4 +24,21 @@ var ErrAlreadyExists = errors.New("already exists")
 func IsConflict(err error) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict
+}
+
+// maxEchoedText bounds upstream-chosen text (a header, an error that quotes
+// one) kept in an error or the debug ring: enough to diagnose, too little to
+// fill a log.
+const maxEchoedText = 512
+
+// clip cuts s to maxEchoedText bytes on a rune boundary.
+func clip(s string) string {
+	if len(s) <= maxEchoedText {
+		return s
+	}
+	i := maxEchoedText
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i] + "…(truncated)"
 }

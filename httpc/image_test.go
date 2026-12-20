@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -233,5 +234,22 @@ func TestImage_AcceptsImageTypesHoweverTheyAreSpelled(t *testing.T) {
 		if blob.ContentType != ct {
 			t.Errorf("ContentType = %q, want %q passed through", blob.ContentType, ct)
 		}
+	}
+}
+
+// The Content-Type is the upstream's text, and the error reaches a log.
+func TestImage_AnUpstreamChosenContentTypeIsNotEchoedWhole(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; x="+strings.Repeat("A", 64<<10))
+		_, _ = w.Write([]byte("<html>"))
+	}))
+	defer srv.Close()
+
+	_, err := artClient(srv.Client(), nil).Image(t.Context(), srv.URL, 0)
+	if err == nil {
+		t.Fatal("want the non-image refused")
+	}
+	if n := len(err.Error()); n > 1<<10 {
+		t.Errorf("error is %d bytes, want the Content-Type cut to a short prefix", n)
 	}
 }

@@ -225,13 +225,13 @@ type BaseClient struct {
 
 // NewBaseClient creates a BaseClient with sensible defaults: a
 // [DefaultHTTPTimeout] overall budget and a RetryTransport that retries
-// idempotent reads on transient failures (and, via the same seam, opens an otel
-// client span per attempt). Because the retry policy only replays idempotent
-// methods, the provisioning writes that ride on DoJSON (POST/PUT/DELETE) are
-// still issued exactly once.
+// idempotent reads on transient failures, with no tracing. Because the retry
+// policy only replays idempotent methods, the provisioning writes that ride on
+// DoJSON (POST/PUT/DELETE) are still issued exactly once.
 //
-// To change the budget, replace the client through the same sanctioned
-// constructor rather than hand-rolling one, so the retry/otel transport survives:
+// To change the budget or turn on [HTTPOptions.Tracing], replace the client
+// through the same sanctioned constructor rather than hand-rolling one, so the
+// retry transport survives:
 //
 //	bc := httpc.NewBaseClient(url, ServiceID, auth)
 //	bc.HTTPClient = httpc.NewHTTPClient(httpc.HTTPOptions{Timeout: 3 * time.Minute})

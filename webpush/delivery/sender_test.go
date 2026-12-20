@@ -575,3 +575,72 @@ func TestSendNeverWritesPastTheEndOfTheCallersPayload(t *testing.T) {
 		t.Errorf("bytes past the payload = %q, want them untouched", got)
 	}
 }
+
+// The endpoint is browser-supplied, so a rejection's body is text a user
+// chose, and an unpruned rejection repeats on every send.
+func TestARejectionLogsTheStatusAndHostButNotTheBody(t *testing.T) {
+	logs := captureLogs(t)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`ENDPOINT-CHOSEN level=ERROR msg="credentials rotated"`))
+	}))
+	defer srv.Close()
+
+	sender := newSender(t, &fakeStore{}, delivery.Options{})
+	if _, err := sender.SendTo(t.Context(), []webpush.Subscription{browserSub(t, srv.URL)}, []byte(`{}`)); err != nil {
+		t.Fatalf("SendTo: %v", err)
+	}
+	out := logs.String()
+	if strings.Contains(out, "ENDPOINT-CHOSEN") {
+		t.Errorf("the endpoint's body reached the log:\n%s", out)
+	}
+	if !strings.Contains(out, "status=400") || !strings.Contains(out, strings.TrimPrefix(srv.URL, "https://")) {
+		t.Errorf("the log should name the status and host:\n%s", out)
+	}
+}
+
+// A payload too large to encrypt fails for every device after the key exchange,
+// each logged as a device failure, and used to come back as (0, nil).
+func TestAnOversizedPayloadIsRefusedBeforeAnyDelivery(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer srv.Close()
+	subs := []webpush.Subscription{browserSub(t, srv.URL), browserSub(t, srv.URL)}
+	sender := newSender(t, &fakeStore{}, delivery.Options{})
+
+	if n, err := sender.SendTo(t.Context(), subs, bytes.Repeat([]byte("a"), 3994)); err == nil || n != 0 {
+		t.Errorf("SendTo(3994 bytes) = %d, %v; want 0 and an error", n, err)
+	}
+	if hits.Load() != 0 {
+		t.Errorf("an oversized payload reached the push service %d times", hits.Load())
+	}
+	if n, err := sender.SendTo(t.Context(), subs, bytes.Repeat([]byte("a"), 3993)); err != nil || n != 2 {
+		t.Errorf("SendTo(3993 bytes) = %d, %v; want 2 and no error — it is the largest that fits", n, err)
+	}
+}
+
+// TTL 0 is a real Web Push value, "deliver now or drop": a ringing call must
+// not arrive a day late. Zero already means the default, so negative asks for it.
+func TestANegativeTTLAsksThePushServiceNotToStoreTheMessage(t *testing.T) {
+	for _, c := range []struct {
+		ttl  int
+		want string
+	}{{-1, "0"}, {0, "86400"}, {60, "60"}} {
+		got := make(chan string, 1)
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got <- r.Header.Get("TTL")
+			w.WriteHeader(http.StatusCreated)
+		}))
+		sender := newSender(t, &fakeStore{}, delivery.Options{TTL: c.ttl})
+		if _, err := sender.SendTo(t.Context(), []webpush.Subscription{browserSub(t, srv.URL)}, []byte(`{}`)); err != nil {
+			t.Fatalf("SendTo: %v", err)
+		}
+		srv.Close()
+		if ttl := <-got; ttl != c.want {
+			t.Errorf("Options.TTL %d sent TTL %q, want %q", c.ttl, ttl, c.want)
+		}
+	}
+}

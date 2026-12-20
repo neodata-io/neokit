@@ -44,7 +44,7 @@ func (c *BaseClient) Image(ctx context.Context, url string, maxBytes int64) (*Im
 	if err != nil || !strings.HasPrefix(mediaType, "image/") {
 		// A not-found, so a caller proxying art can answer 404: a login page
 		// served with 200 is the usual cause.
-		return nil, fmt.Errorf("%s: response is not an image (Content-Type %q): %w", c.Service, ct, errs.ErrNotFound)
+		return nil, fmt.Errorf("%s: response is not an image (Content-Type %q): %w", c.Service, clip(ct), errs.ErrNotFound)
 	}
 	return &ImageBlob{Data: data, ContentType: ct}, nil
 }

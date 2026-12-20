@@ -38,8 +38,10 @@ func NewDebugRing(cap int) *DebugRing {
 	}
 }
 
-// Push adds an entry to the ring, evicting the oldest if at capacity.
+// Push adds an entry to the ring, evicting the oldest if at capacity. A long
+// Error is cut to its first few hundred bytes: it can quote upstream headers.
 func (r *DebugRing) Push(e DebugEntry) {
+	e.Error = clip(e.Error)
 	r.mu.Lock()
 	r.entries[r.cursor] = e
 	r.cursor = (r.cursor + 1) % r.cap

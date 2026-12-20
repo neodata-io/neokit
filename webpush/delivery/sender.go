@@ -36,7 +36,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -89,7 +88,8 @@ type Options struct {
 	// "mailto:" prefix.
 	Subject string
 	// TTL is how many seconds a push service should hold an undelivered
-	// message. Zero means [DefaultTTL].
+	// message. Zero means [DefaultTTL]; negative sends TTL 0, "deliver now or
+	// drop", for a message that is worthless late.
 	TTL int
 	// Concurrency bounds deliveries in flight. Zero or negative means
 	// [DefaultConcurrency].
@@ -125,8 +125,11 @@ func New(store Store, keys webpush.Keys, o Options) (*Sender, error) {
 		return nil, err
 	}
 	ttl := o.TTL
-	if ttl <= 0 {
+	switch {
+	case ttl == 0:
 		ttl = DefaultTTL
+	case ttl < 0:
+		ttl = 0
 	}
 	limit := o.Concurrency
 	if limit <= 0 {
@@ -162,10 +165,11 @@ func (s *Sender) PublicKey() string { return s.keys.Public }
 // Send delivers payload to every subscriber of topic, and reports how many the
 // push services accepted.
 //
-// The error is about *listing*, not delivering: an individual delivery failure
-// is logged and counted out, never returned, because one unreachable device is
-// the normal case and there is nothing a caller would do differently about it.
-// Compare the returned count against what you expected if you need to know.
+// The error is about *listing* or a payload too large to send, not delivering:
+// an individual delivery failure is logged and counted out, never returned,
+// because one unreachable device is the normal case and there is nothing a
+// caller would do differently about it. Compare the returned count against
+// what you expected if you need to know.
 func (s *Sender) Send(ctx context.Context, topic string, payload []byte) (int, error) {
 	subs, err := s.store.ListSubscriptions(ctx, topic)
 	if err != nil {
@@ -176,8 +180,12 @@ func (s *Sender) Send(ctx context.Context, topic string, payload []byte) (int, e
 
 // SendTo delivers payload to an explicit set of subscribers, for the cases a
 // topic does not describe — a test notification to every registered device,
-// say. It is what [Send] runs once it has its list.
+// say. It is what [Send] runs once it has its list. A payload over 3993 bytes,
+// the most one encrypted push record carries, is an error and nothing is sent.
 func (s *Sender) SendTo(ctx context.Context, subs []webpush.Subscription, payload []byte) (int, error) {
+	if len(payload) > maxPayload {
+		return 0, fmt.Errorf("webpush: payload is %d bytes, over the %d a push message carries", len(payload), maxPayload)
+	}
 	if len(subs) == 0 {
 		return 0, nil
 	}
@@ -218,6 +226,10 @@ func (s *Sender) SendTo(ctx context.Context, subs []webpush.Subscription, payloa
 	return n, nil
 }
 
+// maxPayload is what fits in webpush-go's single 4096-byte record, less the
+// 16-byte tag, the 86-byte header and the padding delimiter.
+const maxPayload = 4096 - 16 - 86 - 1
+
 // deliver sends one message and reports whether the push service accepted it.
 // Safe to call concurrently.
 func (s *Sender) deliver(ctx context.Context, sub webpush.Subscription, payload []byte, o *webpushgo.Options) bool {
@@ -235,9 +247,7 @@ func (s *Sender) deliver(ctx context.Context, sub webpush.Subscription, payload 
 		slog.Warn("webpush: delivery failed", "endpoint", endpointHost(sub.Endpoint), slog.Any("error", withoutURL(err)))
 		return false
 	}
-	// The body is only used to log a rejection reason, so bound the read: an
-	// unexpected oversized response should not amplify memory or flood the log.
-	body := readAndClose(resp.Body)
+	drainClose(resp.Body)
 
 	switch {
 	case resp.StatusCode == http.StatusGone || resp.StatusCode == http.StatusNotFound:
@@ -254,30 +264,25 @@ func (s *Sender) deliver(ctx context.Context, sub webpush.Subscription, payload 
 	default:
 		// Accepted the request, rejected the message — a bad VAPID subject, a
 		// quota. NOT a dead subscription: dropping it here would silently
-		// unsubscribe a device that works.
+		// unsubscribe a device that works. The body is not logged: the browser
+		// chose the endpoint, so it chose that text too.
 		slog.Warn("webpush: rejected by push service",
 			"endpoint", endpointHost(sub.Endpoint),
-			"status", resp.StatusCode,
-			"body", strings.TrimSpace(string(body)))
+			"status", resp.StatusCode)
 		return false
 	}
 }
 
-// maxLoggedBody bounds how much of a rejection body reaches the log.
-const maxLoggedBody = 1 << 10
-
-// maxDrained bounds what is discarded past the logged prefix; beyond it a new
-// connection is cheaper than reading on.
+// maxDrained bounds what is read of a response; beyond it a new connection is
+// cheaper than reading on.
 const maxDrained = 64 << 10
 
-// readAndClose returns the body's first maxLoggedBody bytes and drains the rest
-// up to maxDrained, because before Go 1.27 a body closed short of EOF tears its
-// connection down and the next push pays a TLS handshake.
-func readAndClose(body io.ReadCloser) []byte {
-	b, _ := io.ReadAll(io.LimitReader(body, maxLoggedBody))
+// drainClose reads to EOF, up to maxDrained, because a body closed short of
+// EOF can tear its connection down and the next push pays a TLS handshake. The
+// +1 lets a body of exactly maxDrained report EOF.
+func drainClose(body io.ReadCloser) {
 	_, _ = io.Copy(io.Discard, io.LimitReader(body, maxDrained+1))
 	_ = body.Close()
-	return b
 }
 
 // endpointHost trims a push endpoint to its host for logging — enough to tell

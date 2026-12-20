@@ -461,3 +461,42 @@ func TestRetryTransport_AMissingMaxDelayGetsTheDefaultCap(t *testing.T) {
 		t.Errorf("status = %d after %d calls, want the 429 handed back after 1", resp.StatusCode, calls.Load())
 	}
 }
+
+// time.Duration(secs)*time.Second wraps for a large Retry-After, and a wrapped
+// value is negative or tiny: it passed the cap and was retried at once.
+func TestRetryTransport_AnOverflowingRetryAfterEndsTheRetries(t *testing.T) {
+	for _, v := range []string{"9223372036854775807", "18446744074", "9223372037", "99999999999999999999999"} {
+		resp := &http.Response{Header: http.Header{"Retry-After": {v}}}
+		if wait, retry := backoffFor(resp, 200*time.Millisecond, 2*time.Second); retry {
+			t.Errorf("Retry-After %s: retried after %v, want the retries ended", v, wait)
+		}
+	}
+
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "9223372036854775807")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	resp, err := newRetryClient(fastRetry()).Get(srv.URL)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	defer resp.Body.Close()
+	if calls.Load() != 1 {
+		t.Errorf("server calls = %d, want 1", calls.Load())
+	}
+}
+
+// RetryConfig{MaxRetries: n} used to mean n retries back to back, with no
+// backoff and no jitter, against an upstream that is already struggling.
+func TestRetryTransport_AMissingBaseDelayGetsTheDefault(t *testing.T) {
+	want := DefaultRetryConfig().BaseDelay
+	if got := NewRetryTransport(nil, RetryConfig{MaxRetries: 2}).cfg.BaseDelay; got != want {
+		t.Errorf("BaseDelay = %v, want the default %v", got, want)
+	}
+	if got := NewTracedRetryTransport(nil, RetryConfig{MaxRetries: 2}).cfg.BaseDelay; got != want {
+		t.Errorf("traced BaseDelay = %v, want the default %v", got, want)
+	}
+}

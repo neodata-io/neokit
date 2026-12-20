@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"math"
 	"math/rand"
 	"net/http"
 	"net/url"
@@ -24,6 +25,7 @@ type RetryConfig struct {
 	// no retry.
 	MaxRetries int
 	// BaseDelay is the wait before the first retry; it doubles each attempt.
+	// Zero or negative means the default, 200ms, when MaxRetries is set.
 	BaseDelay time.Duration
 	// MaxDelay caps a single backoff, and is also the longest server-sent
 	// Retry-After that will be waited out — beyond it the retries stop and the
@@ -66,13 +68,17 @@ func NewRetryTransport(base http.RoundTripper, cfg RetryConfig) *RetryTransport 
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	return &RetryTransport{base: base, cfg: withDefaultCap(cfg)}
+	return &RetryTransport{base: base, cfg: withDefaults(cfg)}
 }
 
-// withDefaultCap fills in a missing MaxDelay, which is also the Retry-After cap.
-func withDefaultCap(cfg RetryConfig) RetryConfig {
+// withDefaults fills in a missing MaxDelay, which is also the Retry-After cap,
+// and a missing BaseDelay, without which every retry fires back to back.
+func withDefaults(cfg RetryConfig) RetryConfig {
 	if cfg.MaxDelay <= 0 {
 		cfg.MaxDelay = DefaultRetryConfig().MaxDelay
+	}
+	if cfg.MaxRetries > 0 && cfg.BaseDelay <= 0 {
+		cfg.BaseDelay = DefaultRetryConfig().BaseDelay
 	}
 	return cfg
 }
@@ -96,7 +102,7 @@ func NewTracedRetryTransport(base http.RoundTripper, cfg RetryConfig) *RetryTran
 		base = http.DefaultTransport
 	}
 	base = otelhttp.NewTransport(redactSpanURL{base}, otelhttp.WithSpanNameFormatter(spanName))
-	return &RetryTransport{base: base, cfg: withDefaultCap(cfg)}
+	return &RetryTransport{base: base, cfg: withDefaults(cfg)}
 }
 
 // redactSpanURL sits inside otelhttp and overwrites the url.full it recorded,
@@ -257,9 +263,14 @@ func parseRetryAfter(v string) (time.Duration, bool) {
 	if v == "" {
 		return 0, false
 	}
-	if secs, err := strconv.Atoi(v); err == nil {
+	// Out of range still parses, clamped to MaxInt or MinInt.
+	if secs, err := strconv.ParseInt(v, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
 		if secs < 0 {
 			return 0, false
+		}
+		// Multiplying first would wrap to a short or negative wait.
+		if secs > int64(math.MaxInt64/time.Second) {
+			return time.Duration(math.MaxInt64), true
 		}
 		return time.Duration(secs) * time.Second, true
 	}

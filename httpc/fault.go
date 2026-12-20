@@ -117,9 +117,9 @@ func Classify(err error) Fault {
 		return faultForStatus(apiErr.StatusCode)
 	}
 
-	// A cancelled context is us giving up (shutdown, a caller's deadline), not the
-	// service failing. Reporting it as an outage would fill the log with alarms on
-	// every clean restart.
+	// A cancelled context or a deadline is classed as transient, so it logs at
+	// Debug and never pages anyone. It is also Retryable: a caller that is
+	// shutting down should check its own ctx.Err() first.
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return FaultUnavailable
 	}
