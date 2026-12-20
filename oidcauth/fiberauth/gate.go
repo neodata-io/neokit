@@ -428,7 +428,7 @@ func (g *Gate) SessionsPath() string { return g.apiBase + "/auth/sessions" }
 
 // validCookieName reports whether Fiber will send a cookie of this name.
 func validCookieName(name string) bool {
-	return (&http.Cookie{Name: name, Value: "x"}).Valid() == nil
+	return (&http.Cookie{Name: name, Value: "x"}).Valid() == nil //nolint:gosec // never sent; only checks the name
 }
 
 // cookiePrefixFor makes an app name safe as a cookie name: lowercase letters,

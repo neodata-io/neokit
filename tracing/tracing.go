@@ -30,8 +30,6 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/gofiber/fiber/v3"
-
-	"github.com/neodata-io/neokit/logx"
 )
 
 // The instrumentation scope of the Middleware's spans.
@@ -80,7 +78,7 @@ func Init(ctx context.Context, cfg Config) (shutdown func(context.Context) error
 	// is not honored — the transport is fixed to HTTP by construction here.
 	exp, err := otlptracehttp.New(ctx)
 	if err != nil {
-		log.Warn("tracing disabled: OTLP exporter init failed", logx.Err(err))
+		log.Warn("tracing disabled: OTLP exporter init failed", slog.Any("error", err))
 		return func(context.Context) error { return nil }, nil
 	}
 

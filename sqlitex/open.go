@@ -56,7 +56,7 @@ func Open(path string, migrate func(*sql.DB) error) (*sql.DB, error) {
 	// SQLITE_BUSY immediately instead of one waiting for the other. Once this
 	// first connection has made the switch, the file itself says WAL, so every
 	// connection the pool opens later just confirms it — no lock, no race.
-	if err := db.Ping(); err != nil {
+	if err := db.Ping(); err != nil { //nolint:noctx // Open takes no context; this is local file I/O
 		db.Close()
 		return nil, fmt.Errorf("open database: %w", err)
 	}

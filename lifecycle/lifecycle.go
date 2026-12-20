@@ -20,7 +20,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"reflect"
 	"slices"
 	"sync"
 	"syscall"
@@ -75,7 +74,7 @@ type Stack struct {
 //
 // A nil fn is ignored rather than deferred into a panic at shutdown. A method
 // value is never nil, even on a nil receiver: `stack.Push("store", store.Close)`
-// on a nil *Store registers a step that panics. [Stack.PushCloser] skips one.
+// on a nil *Store registers a step that panics, which Shutdown recovers.
 //
 // Pushing after [Stack.Shutdown] is a no-op and is logged — the step would never
 // run, and dropping it silently would leave a resource open with nothing to say so.
@@ -93,16 +92,17 @@ func (s *Stack) Push(name string, fn Step) {
 }
 
 // PushCloser adapts an ordinary Close() error — the shape most libraries expose
-// — into a step. A nil closer, or a nil pointer in one, is ignored.
+// — into a step. A nil closer is ignored; a nil pointer in one is not, since
+// spotting it needs reflection, and its panic at shutdown is recovered.
 func (s *Stack) PushCloser(name string, closer interface{ Close() error }) {
 	s.Push(name, Closer(closer))
 }
 
 // Closer adapts an ordinary Close() error into a [Step], for a caller that holds
-// the step value rather than pushing it straight onto a [Stack]. Nil in, or a nil
-// pointer in, nil out, which [Stack.Push] already ignores.
+// the step value rather than pushing it straight onto a [Stack]. Nil in, nil
+// out, which [Stack.Push] already ignores.
 func Closer(c interface{ Close() error }) Step {
-	if isNil(c) {
+	if c == nil {
 		return nil
 	}
 	return func(context.Context) error { return c.Close() }
@@ -221,14 +221,4 @@ func (s *Stack) logger() *slog.Logger {
 		return s.Log
 	}
 	return slog.Default()
-}
-
-// isNil reports whether c is nil or holds a nil pointer, the shape a component
-// that failed to build arrives in. Reflection only because the type is unknown.
-func isNil(c any) bool {
-	if c == nil {
-		return true
-	}
-	v := reflect.ValueOf(c)
-	return v.Kind() == reflect.Pointer && v.IsNil()
 }

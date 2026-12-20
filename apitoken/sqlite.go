@@ -64,7 +64,7 @@ func NewSQLite(db *sql.DB, o SQLiteOptions) (*SQLite, error) {
 		return nil, errors.New("apitoken: NewSQLite needs a database")
 	}
 	for _, stmt := range schema {
-		if _, err := db.Exec(stmt); err != nil {
+		if _, err := db.ExecContext(context.Background(), stmt); err != nil {
 			return nil, fmt.Errorf("apitoken: create schema: %w", err)
 		}
 	}
@@ -73,7 +73,7 @@ func NewSQLite(db *sql.DB, o SQLiteOptions) (*SQLite, error) {
 		return nil, fmt.Errorf("apitoken: inspect schema: %w", err)
 	}
 	if !has {
-		if _, err := db.Exec(`ALTER TABLE api_token ADD COLUMN expires_at TEXT`); err != nil {
+		if _, err := db.ExecContext(context.Background(), `ALTER TABLE api_token ADD COLUMN expires_at TEXT`); err != nil {
 			return nil, fmt.Errorf("apitoken: add expires_at: %w", err)
 		}
 	}
@@ -84,7 +84,7 @@ func NewSQLite(db *sql.DB, o SQLiteOptions) (*SQLite, error) {
 }
 
 func hasColumn(db *sql.DB, column string) (bool, error) {
-	rows, err := db.Query(`SELECT name FROM pragma_table_info('api_token')`)
+	rows, err := db.QueryContext(context.Background(), `SELECT name FROM pragma_table_info('api_token')`)
 	if err != nil {
 		return false, err
 	}

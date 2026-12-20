@@ -238,7 +238,7 @@ func (s *Sender) deliver(ctx context.Context, sub webpush.Subscription, payload 
 		slog.Warn("webpush: refusing endpoint that is not an https URL", "endpoint", endpointHost(sub.Endpoint))
 		return false
 	}
-	resp, err := webpushgo.SendNotificationWithContext(ctx, payload, &webpushgo.Subscription{
+	resp, err := webpushgo.SendNotificationWithContext(ctx, payload, &webpushgo.Subscription{ //nolint:bodyclose // drainClose below
 		Endpoint: sub.Endpoint,
 		Keys:     webpushgo.Keys{Auth: sub.Auth, P256dh: sub.P256DH},
 	}, o)

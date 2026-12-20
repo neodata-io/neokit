@@ -4,6 +4,7 @@ package disk
 
 import (
 	"fmt"
+	"math"
 	"syscall"
 )
 
@@ -30,5 +31,12 @@ func Usage(path string) (free, total int64, err error) {
 		return 0, 0, fmt.Errorf("disk: statfs %q: %w", dir, err)
 	}
 	bsize := blockSize(&st)
-	return int64(uint64(st.Bavail) * bsize), int64(uint64(st.Blocks) * bsize), nil
+	return clampInt64(uint64(st.Bavail) * bsize), clampInt64(uint64(st.Blocks) * bsize), nil
+}
+
+func clampInt64(v uint64) int64 {
+	if v > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(v)
 }

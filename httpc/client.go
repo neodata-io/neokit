@@ -325,7 +325,7 @@ func (c *BaseClient) attempt(ctx context.Context, method, url string, rawBody []
 	if rawBody != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.send(req, method, url)
+	resp, err := c.send(req, method, url) //nolint:bodyclose // send closes it on error; drainClose below
 	if err != nil {
 		return used, err
 	}

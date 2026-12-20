@@ -50,8 +50,6 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/sdk/resource"
 	semconv "go.opentelemetry.io/otel/semconv/v1.41.0"
-
-	"github.com/neodata-io/neokit/logx"
 )
 
 // Config is the application-supplied identity for the metered service — the same
@@ -114,7 +112,7 @@ func Init(ctx context.Context, cfg Config) (Pipeline, error) {
 		reg := prometheus.NewRegistry()
 		exp, err := promexporter.New(promexporter.WithRegisterer(reg))
 		if err != nil {
-			log.Warn("metrics endpoint disabled: Prometheus reader init failed", logx.Err(err))
+			log.Warn("metrics endpoint disabled: Prometheus reader init failed", slog.Any("error", err))
 		} else {
 			readers = append(readers, exp)
 			handler = promhttp.HandlerFor(reg, promhttp.HandlerOpts{})
@@ -133,7 +131,7 @@ func Init(ctx context.Context, cfg Config) (Pipeline, error) {
 		// standard OTel configuration works unchanged.
 		exp, err := otlpmetrichttp.New(ctx)
 		if err != nil {
-			log.Warn("metrics push disabled: OTLP metric exporter init failed", logx.Err(err))
+			log.Warn("metrics push disabled: OTLP metric exporter init failed", slog.Any("error", err))
 			endpoint = ""
 		} else {
 			// The PeriodicReader's export interval is the SDK default (60s); we keep it
@@ -165,7 +163,7 @@ func Init(ctx context.Context, cfg Config) (Pipeline, error) {
 		runtime.WithMeterProvider(mp),
 		runtime.WithMinimumRefreshInterval(runtimeReadInterval),
 	); err != nil {
-		log.Warn("runtime metrics instrumentation failed to start", logx.Err(err))
+		log.Warn("runtime metrics instrumentation failed to start", slog.Any("error", err))
 	}
 
 	log.Info("metrics enabled", "pull", handler != nil, "push", hostOf(endpoint))

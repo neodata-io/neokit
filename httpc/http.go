@@ -151,8 +151,20 @@ func Redact(err error) error {
 	}
 	safe := *urlErr
 	safe.URL = RedactURL(urlErr.URL)
+	if urlErr.Err != nil && len(urlErr.Err.Error()) > maxEchoedText {
+		// net/http quotes a bad Location header whole; keep the chain, cut the text.
+		safe.Err = clippedError{msg: clip(urlErr.Err.Error()), err: urlErr.Err}
+	}
 	return &safe
 }
+
+type clippedError struct {
+	msg string
+	err error
+}
+
+func (e clippedError) Error() string { return e.msg }
+func (e clippedError) Unwrap() error { return e.err }
 
 // RedactURL reduces a URL to scheme://host[:port] for anywhere it is stored or
 // surfaced rather than dialled: path, query, fragment and userinfo can all carry

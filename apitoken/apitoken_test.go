@@ -199,6 +199,9 @@ func TestTheSecretNeverReachesTheDatabase(t *testing.T) {
 			}
 		}
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	if seen != 1 {
 		t.Fatalf("read %d rows, want 1: the check above looked at nothing", seen)
 	}

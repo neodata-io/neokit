@@ -69,7 +69,7 @@ func LsofLookup(port int) (string, int) {
 
 	// -F pc gives a stable machine-readable form: one field per line, "p" for the
 	// pid and "c" for the command name.
-	out, err := exec.CommandContext(ctx, lsof,
+	out, err := exec.CommandContext(ctx, lsof, //nolint:gosec // lsof from PATH with a numeric port
 		"-nP", "-iTCP:"+strconv.Itoa(port), "-sTCP:LISTEN", "-F", "pc").Output()
 	if err != nil {
 		return "", 0

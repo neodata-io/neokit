@@ -57,7 +57,7 @@ func NewSQLite(db *sql.DB) (*SQLite, error) {
 		return nil, fmt.Errorf("session: NewSQLite needs a database")
 	}
 	for _, stmt := range schema {
-		if _, err := db.Exec(stmt); err != nil {
+		if _, err := db.ExecContext(context.Background(), stmt); err != nil {
 			return nil, fmt.Errorf("session: create schema: %w", err)
 		}
 	}
@@ -68,7 +68,7 @@ func NewSQLite(db *sql.DB) (*SQLite, error) {
 		return nil, fmt.Errorf("session: inspect schema: %w", err)
 	}
 	if !has {
-		if _, err := db.Exec(`ALTER TABLE auth_session ADD COLUMN issuer TEXT NOT NULL DEFAULT ''`); err != nil {
+		if _, err := db.ExecContext(context.Background(), `ALTER TABLE auth_session ADD COLUMN issuer TEXT NOT NULL DEFAULT ''`); err != nil {
 			return nil, fmt.Errorf("session: add issuer: %w", err)
 		}
 	}
@@ -76,7 +76,7 @@ func NewSQLite(db *sql.DB) (*SQLite, error) {
 }
 
 func hasColumn(db *sql.DB, column string) (bool, error) {
-	rows, err := db.Query(`SELECT name FROM pragma_table_info('auth_session')`)
+	rows, err := db.QueryContext(context.Background(), `SELECT name FROM pragma_table_info('auth_session')`)
 	if err != nil {
 		return false, err
 	}

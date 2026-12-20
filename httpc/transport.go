@@ -253,7 +253,7 @@ func backoffFor(resp *http.Response, delay, maxDelay time.Duration) (wait time.D
 		return 0, true
 	}
 	half := delay / 2
-	return half + time.Duration(rand.Int63n(int64(half)+1)), true
+	return half + time.Duration(rand.Int63n(int64(half)+1)), true //nolint:gosec // jitter, not a secret
 }
 
 // parseRetryAfter parses a Retry-After header — an integer number of seconds or
