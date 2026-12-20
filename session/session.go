@@ -15,9 +15,11 @@ import (
 // Identity is the authenticated principal. A zero value (Subject == "") means
 // "not authenticated".
 type Identity struct {
+	// Issuer is the identity provider that vouched for Subject.
+	Issuer string
 	// Subject is the stable user id from the provider (the `sub` claim). It is
-	// the only claim guaranteed to be present and immutable — key your own user
-	// records on this, never on Email, which a provider may let a user change.
+	// unique only per issuer: key your own user records on Issuer and Subject
+	// together, never on Email, which a provider may let a user change.
 	Subject string
 	// Name is a display name; it falls back to Subject when the provider sends
 	// none, so it is never empty for an authenticated identity.
@@ -64,7 +66,7 @@ type Session struct {
 // Identity projects the session back to the principal it was minted for.
 func (s Session) Identity() Identity {
 	return Identity{
-		Subject: s.Subject, Name: s.Name, Email: s.Email,
+		Issuer: s.Issuer, Subject: s.Subject, Name: s.Name, Email: s.Email,
 		Groups: s.Groups, Owner: s.Owner,
 	}
 }

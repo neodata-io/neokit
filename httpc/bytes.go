@@ -34,7 +34,7 @@ func (c *BaseClient) Bytes(ctx context.Context, method, url string, maxBytes int
 		// send owns the do/debug/status core (a non-2xx becomes a bounded *APIError,
 		// its body already drained); the caller still reads resp.StatusCode to spot a
 		// 401 for the token refresh below.
-		resp, err := c.send(req, method, url)
+		resp, err := c.send(req, method, url) //nolint:bodyclose // send closes it on error; drainClose below
 		if err != nil {
 			if resp != nil {
 				return resp.StatusCode, nil, "", err

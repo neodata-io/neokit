@@ -58,6 +58,12 @@ const (
 	// staleTemp is when an unfinished snapshot is surely abandoned: no run lasts
 	// longer than scheduleTimeout, so a younger one may belong to a live run.
 	staleTemp = scheduleTimeout
+
+	// downloadName follows the prefix in the name of Backup's temporary copy.
+	downloadName = "download"
+
+	// defaultRetention outlasts a bad migration noticed days later.
+	defaultRetention = 7
 )
 
 // Clock is a local wall-clock time of day, read in the deployment's own
@@ -78,9 +84,9 @@ type Options struct {
 	// the process happened to start.
 	Dir string
 
-	// Retention is how many backups to keep. Clamped to at least 1: a retention
-	// of zero would delete each backup the moment it was written, the one
-	// outcome a backup system must never have.
+	// Retention is how many backups to keep. Zero or less means 7: a single
+	// copy is overwritten by the first run after a bad migration, before anyone
+	// has noticed it. Set 1 to keep only the latest.
 	Retention int
 
 	// At is the local time the scheduled backup runs. Nil means [DefaultHour]:00
@@ -91,7 +97,8 @@ type Options struct {
 	// plain zero value could only ever mean "unset".
 	At *Clock
 
-	// Prefix begins every backup filename. Empty means [DefaultPrefix].
+	// Prefix begins every backup filename. Empty means [DefaultPrefix]. It may
+	// not contain a path separator.
 	//
 	// It is configurable because this package adopts a directory that may already
 	// have files in it. A hardcoded prefix would make an existing deployment's
@@ -124,14 +131,19 @@ type Service struct {
 // An [Options.At] outside 0:00–23:59 panics here, where the value is still
 // traceable to the call that supplied it. The scheduler panics on one too, but
 // it does so inside a supervised goroutine minutes later — a stack trace with no
-// caller in it, on a loop that never produces a backup.
+// caller in it, on a loop that never produces a backup. So does an
+// [Options.Prefix] with a path separator, which would write outside Dir where
+// List and prune never look.
 func New(s Snapshotter, o Options) *Service {
 	if o.Retention < 1 {
-		o.Retention = 1
+		o.Retention = defaultRetention
 	}
 	prefix := o.Prefix
 	if prefix == "" {
 		prefix = DefaultPrefix
+	}
+	if filepath.Base(prefix) != prefix {
+		panic(fmt.Sprintf("backup: Options.Prefix %q contains a path separator", prefix))
 	}
 	at := Clock{Hour: DefaultHour}
 	if o.At != nil {
@@ -176,14 +188,20 @@ func (s *Service) schedule(at Clock) jobs.Daily {
 // Fresh, never a stored file: a download must reflect the database now, not
 // whenever the scheduler last ran. The snapshot goes to a temporary file first
 // because the primitive writes to a path, and it is removed on every exit path.
+// That file is in Dir, where WriteDaily sweeps one a killed process left, or in
+// the system temp directory when Dir is empty.
 func (s *Service) Backup(ctx context.Context, w io.Writer) error {
-	tmp, err := os.MkdirTemp("", "neokit-backup-")
-	if err != nil {
-		return fmt.Errorf("backup: temp dir: %w", err)
+	// Not /tmp when there is a choice: it may be RAM, and nothing sweeps it.
+	dir := os.TempDir()
+	if strings.TrimSpace(s.dir) != "" {
+		dir = s.dir
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("backup: create directory: %w", err)
+		}
 	}
-	defer os.RemoveAll(tmp)
+	path := filepath.Join(dir, s.prefix+downloadName+"."+rand.Text()+tempSuffix)
+	defer os.Remove(path) //nolint:errcheck // WriteDaily sweeps one left in Dir
 
-	path := filepath.Join(tmp, "snapshot.db")
 	if err := s.snap.SnapshotTo(ctx, path); err != nil {
 		return fmt.Errorf("backup: snapshot: %w", err)
 	}
@@ -293,8 +311,9 @@ func (s *Service) removeTemps() {
 	}
 }
 
-// isTempName reports whether name is a snapshot write left: a backup name plus
-// a random part and tempSuffix, or plus tempSuffix alone as older releases wrote.
+// isTempName reports whether name is a snapshot write left: a backup name or
+// the download name, plus a rand.Text part and tempSuffix; or a backup name plus
+// tempSuffix alone, as older releases wrote.
 func (s *Service) isTempName(name string) bool {
 	name, ok := strings.CutSuffix(name, tempSuffix)
 	if !ok {
@@ -304,7 +323,24 @@ func (s *Service) isTempName(name string) bool {
 		return true
 	}
 	i := strings.LastIndexByte(name, '.')
-	return i > 0 && s.isBackupName(name[:i])
+	if i < 0 || !isRandText(name[i+1:]) {
+		return false
+	}
+	return s.isBackupName(name[:i]) || name[:i] == s.prefix+downloadName
+}
+
+// isRandText reports whether t could be a result of rand.Text: 26 characters
+// of the standard base32 alphabet.
+func isRandText(t string) bool {
+	if len(t) != 26 {
+		return false
+	}
+	for _, c := range []byte(t) {
+		if (c < 'A' || c > 'Z') && (c < '2' || c > '7') {
+			return false
+		}
+	}
+	return true
 }
 
 // Info describes one stored backup.

@@ -46,14 +46,17 @@ hand-rolled code each package replaces, and the rules that service keeps.
 ## Design rules
 
 - **Packages stand alone.** Importing one must not drag in another's
-  dependencies. `session`, `apitoken` and `webpush` are standard library only.
+  dependencies. `session` and `webpush` are standard library only; `apitoken`
+  imports only neokit's `errs` and `session`. `deps_test.go` pins this.
   Only `app`, `oidcauth/fiberauth` and the root package may import widely. Check
   with `go list -f '{{.Imports}}' ./pkg` before adding an import.
 - **No new module dependency** without asking first.
 - **No container, no lookup by string, no reflection** outside `config` (env
   decoding) and `fiberx` (validator tags).
-- **Two globals only:** `slog.Default()` set by `app.New`, and `safe`'s
-  package-level group drained by `app.Run`. Do not add a third.
+- **Two globals of our own:** `slog.Default()` set by `app.New`, and `safe`'s
+  package-level group drained by `app.Run`. `app.New` also installs
+  OpenTelemetry's tracer provider, meter provider and propagator, and
+  `config.Load` writes `.env` values into the environment. Do not add another.
 - **Options are structs with zero-value defaults**; a hook is a function
   (`Options.Fiber func(*fiber.Config)`), never a struct to merge.
 - **Exported API grows last.** Fix with unexported code where possible. Before
@@ -66,8 +69,9 @@ hand-rolled code each package replaces, and the rules that service keeps.
 These hold everywhere; a change that breaks one is wrong even if tests pass.
 
 - **Fail closed.** Unknown, unparseable or unreachable means "no", not "yes".
-  The one deliberate exception is the open login gate, and
-  `fiberauth.Options.Required` turns that off.
+  Two deliberate exceptions, each warned about at boot: the open login gate
+  (`fiberauth.Options.Required` turns it off) and a tokenless `/metrics` for
+  direct peers (`METRICS_TOKEN` closes it).
 - **Nothing secret leaves.** Clients get a public sentence and a stable code;
   the cause goes to the log. Never log or return a token, a secret, or a URL
   with credentials or a secret path — name the host. An upstream response body

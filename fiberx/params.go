@@ -20,6 +20,9 @@ import (
 // the route shape guarantees. A value with no escapes is returned unchanged. A
 // malformed escape returns "", no id, so it fails closed even in a handler that
 // passes ids on unchecked.
+//
+// The decoded value may contain "/", ".." or NUL ("..%2F..%2Fetc" is
+// "../../etc"): check it before it names a file, a path or a URL.
 func PathParam(c fiber.Ctx, key string) string {
 	return decodeParam(c.Params(key))
 }

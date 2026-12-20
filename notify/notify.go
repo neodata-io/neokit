@@ -157,8 +157,9 @@ func post(ctx context.Context, client *http.Client, service, url string, body io
 	// notification backend is the admin's problem, a 503 is nobody's.
 	err = httpc.CheckStatus(service, resp)
 	// Drain after CheckStatus has taken the rejection reason, so the connection
-	// returns to the pool instead of costing a handshake per notification.
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, drainLimit))
+	// returns to the pool. The +1 lets a body of exactly drainLimit report EOF,
+	// which is what marks the connection reusable.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, drainLimit+1))
 	return err
 }
 

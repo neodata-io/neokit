@@ -121,7 +121,8 @@ one by a host name `ALLOWED_HOSTS` would refuse. A proxy that
 adds no such header cannot be told from a direct scrape, so behind one set the
 token. Set `METRICS_TOKEN` and it requires `Authorization: Bearer …` — the
 same header Prometheus sends from `authorization:` in a scrape config —
-wherever the scrape comes from.
+wherever the scrape comes from. Without it, boot logs a warning unless
+`BIND_ADDR` is loopback.
 
 `/healthz` is mounted for you and answers 200 unconditionally — a liveness probe
 that consulted a dependency would have Kubernetes restart a healthy process
@@ -172,9 +173,11 @@ requests still using it have finished.
 The defaults are chosen for the service written in a hurry, because that is the
 one that ships without them.
 
-- **Response headers** on every answer, errors included: `nosniff`,
-  `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a
-  Content-Security-Policy that lets a browser render nothing.
+- **Response headers** on every answer, errors and the `/healthz` and
+  `/metrics` probes included: `nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer`, and a Content-Security-Policy that lets a
+  browser render nothing. The one exception is the bare 501 Fiber sends for a
+  method it does not know, before any middleware runs.
 - **Writes from another site are refused.** A browser labels each request with
   where it came from; a state-changing one from another origin answers
   `403 cross_origin` unless that origin is in `CORS_ORIGINS`, and so is a
@@ -246,8 +249,13 @@ not start a service open. A service
 that must never run open sets `Required: true`: with no login configured its
 guards answer 503 instead of passing everyone through.
 
+Signing in again ends the session the browser held, and one person keeps at
+most 50 sessions under one login; past that, the oldest ends. A session cookie
+the store cannot look up answers 503, not anonymous.
+
 The expired-session sweep comes with it: a store that can prune in one statement
-is swept daily for as long as the app runs. Building the gate directly with
+is swept daily for as long as the app runs, and expired API tokens go in the
+same sweep. Building the gate directly with
 `fiberauth.New(a.App, …)` skips only that step — start it yourself with
 `safe.Go(a.Context(), "session sweep", func() { gate.Run(a.Context()) })`.
 

@@ -297,12 +297,24 @@ func New(o Options) (*App, error) {
 		}
 	}
 
+	for _, host := range o.Base.AllowedHosts {
+		if !validAllowedHost(host) {
+			return nil, fmt.Errorf("app: ALLOWED_HOSTS entry %q is not a host, a .domain, a URL or *", host)
+		}
+	}
+
 	log := o.Log
 	if log == nil {
 		log = logx.Setup(logx.Options{
 			App: o.Name, Version: o.Version,
 			Level: o.Base.LogLevel, Format: o.Base.LogFormat,
 		})
+	}
+
+	// The open API is warned about where login is wired; this is the other open door.
+	if o.Base.MetricsToken == "" && !loopback(o.Base.BindAddr) {
+		log.Warn("METRICS_TOKEN is not set and the listener is not on loopback: " +
+			"anyone who reaches the port without a proxy can scrape the metrics endpoint (route templates, counts, latencies)")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -358,6 +370,17 @@ func forwarded(c fiber.Ctx) bool {
 		}
 	}
 	return false
+}
+
+// loopback reports whether a BIND_ADDR keeps the listener on this machine.
+// Empty binds every interface.
+func loopback(bindAddr string) bool {
+	host := strings.Trim(strings.TrimSpace(bindAddr), "[]")
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // isAddrOrRange reports whether s is something a proxy can be named by.
@@ -493,9 +516,11 @@ func (a *App) newFiber(o Options, scrape http.Handler) *fiber.App {
 	// is 8 640 log lines a day, and counting it in http.server.request.duration
 	// drags every latency percentile toward the cost of answering `{"status":"ok"}`.
 	//
-	// Recover is above this line, so a readiness check that panics is still a 500
-	// rather than a dead process. TestProbesBypassTheRequestLog pins the ordering.
-	f.Get(LivePath, adaptor.HTTPHandler(health.LiveHandler()))
+	// Recover is above this line, so a probe that panics is still a 500 rather
+	// than a dead process. TestProbesBypassTheRequestLog pins the ordering.
+	// The security headers below would be skipped, so the probes carry their own.
+	headers := sec.Headers.Middleware()
+	f.Get(LivePath, headers, adaptor.HTTPHandler(health.LiveHandler()))
 
 	// The scrape belongs up here for the same reasons and one more: measured by
 	// the middleware below, every scrape would add a data point about the act of
@@ -507,9 +532,9 @@ func (a *App) newFiber(o Options, scrape http.Handler) *fiber.App {
 		if o.Base.MetricsToken == "" {
 			// The host guard is mounted below this route, and a DNS-rebinding page
 			// is a direct peer too. With a token the page cannot scrape anyway.
-			f.Get(MetricsPath, hosts, guard, adaptor.HTTPHandler(scrape))
+			f.Get(MetricsPath, headers, hosts, guard, adaptor.HTTPHandler(scrape))
 		} else {
-			f.Get(MetricsPath, guard, adaptor.HTTPHandler(scrape))
+			f.Get(MetricsPath, headers, guard, adaptor.HTTPHandler(scrape))
 		}
 	}
 
@@ -520,7 +545,7 @@ func (a *App) newFiber(o Options, scrape http.Handler) *fiber.App {
 	f.Use(a.Errors.MetricsAndLogger())
 	// Ahead of everything that can answer, so a refusal further down — a 403 from
 	// the guard below, a 404, a handler's own error — leaves with them too.
-	f.Use(sec.Headers.Middleware())
+	f.Use(headers)
 	// Before anything can answer: a name the service cannot own is a rebinding
 	// page, and the cross-origin guard below cannot see it.
 	f.Use(hosts)
@@ -606,6 +631,18 @@ func (a *App) StreamContext(c fiber.Ctx) (context.Context, context.CancelFunc) {
 
 // signalShutdown releases shuttingDown, ending every long-lived response.
 func (a *App) signalShutdown() { a.shuttingDown.release() }
+
+// validAllowedHost asks the host guard itself, which panics on an entry that
+// names no host, so the rule checked at boot is the one applied later.
+func validAllowedHost(entry string) (ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	fiberx.HostGuard(fiberx.HostGuardOptions{Allowed: []string{entry}})
+	return true
+}
 
 // validCORSOrigin asks Fiber's CORS middleware itself, which panics on an origin
 // it cannot parse, so the rule checked at boot is the one applied later.

@@ -47,11 +47,11 @@ change between `v0.x.0` tags.
 | `time.Now()` in domain code or a test | take a `Now() time.Time` dependency: `clock.RealClock{}` and `clock.NewFake(t)` |
 | `c.Status(…).JSON(fiber.Map{"error": …})` | `return` an error: `errs.ErrNotFound`, `errs.ErrInvalidInput`, `errs.ErrConflict`, a `*fiberx.APIError`, or `a.Errors.Fail(c, status, public, cause)` |
 | your own `ErrNotFound` | `var ErrNotFound = errs.ErrNotFound`: a copy never matches `errors.Is` and renders as 500 |
-| parse + validate a body by hand | `fiberx.BindAndValidate(c, v, &req)` with one `fiberx.NewValidator()`; JSON only, any other `Content-Type` answers 415; structs inside slices and maps are validated too, at most 50 fields reported |
-| `c.Params("id")` for an opaque id | `fiberx.PathParam(c, "id")`: percent-escapes decoded, `""` for a malformed one (still not a copy) |
+| parse + validate a body by hand | `fiberx.BindAndValidate(c, v, &req)` with one `fiberx.NewValidator()`; JSON only, any other `Content-Type` answers 415; structs inside slices and maps are validated too, at most 50 fields reported, each named by its JSON path (`items[1].name`) |
+| `c.Params("id")` for an opaque id | `fiberx.PathParam(c, "id")`: percent-escapes decoded, `""` for a malformed one (still not a copy); the result may hold `/`, `..` or NUL, so check it before it names a path |
 | 201 with a `Location` | `fiberx.Created(c, fiberx.MemberURL(c, id), body)` |
 | ETags, `If-None-Match`, `If-Match` | `fiberx.NotModified`, `fiberx.SendWithETag`, `fiberx.CheckIfMatch`, `fiberx.SetVersionETag` |
-| a rate limiter | `fiberx.RateLimiter(perMinute)` on the routes that cost something |
+| a rate limiter | `fiberx.RateLimiter(perMinute)` on the routes that cost something; `perMinute` must be positive (it panics otherwise), so leave it out for "no limit" |
 | `sql.Open("sqlite", …)` + pragmas | `sqlitex.Open(path, migrate)`, or `a.Database` from the root package |
 | `rows.Next()` loops | `sqlitex.Query`, `sqlitex.QueryOne`, `sqlitex.Each` |
 | `BeginTx` / `Commit` / `Rollback` | `sqlitex.InTx(ctx, db, nil, fn)`; reads pass `&sql.TxOptions{ReadOnly: true}` |
@@ -66,8 +66,8 @@ change between `v0.x.0` tags.
 | `slog.Error("…", "err", err)` | `slog.Error("…", logx.Err(err))` |
 | background work started by a request, logging without its request id | `logx.WithRequestID(a.Context(), logx.RequestID(c.Context()))` |
 | CSP or HSTS headers in your own middleware | `app.Options{Security: func(s *app.Security) {…}}` |
-| a Host allow-list, or your own check against DNS rebinding | nothing: `app` mounts `fiberx.HostGuard`. A public domain goes in `ALLOWED_HOSTS`, names kept in a database in `Hosts.Dynamic` through the same `Security` hook |
-| a guard or a generated token in front of `/metrics` | `METRICS_TOKEN`; without it only a direct scrape by an allowed host name is answered |
+| a Host allow-list, or your own check against DNS rebinding | nothing: `app` mounts `fiberx.HostGuard`. A public domain goes in `ALLOWED_HOSTS` (an entry that is not a host, `.domain`, URL or `*` fails at boot), names kept in a database in `Hosts.Dynamic` through the same `Security` hook |
+| a guard or a generated token in front of `/metrics` | `METRICS_TOKEN`; without it only a direct scrape by an allowed host name is answered, and boot warns unless `BIND_ADDR` is loopback |
 | a `/readyz` handler | a `health.Registry` with `Register`, mounted via `ReadyHandler` |
 | a webhook, ntfy or Apprise call | `notify.NewWebhook`, `notify.NewNtfy`, `notify.NewApprise`; `notify.Multi` to fan out |
 | login, sessions, cookies | `oidcauth.New(oidcauth.Config{…})`, `session.NewSQLite(db)`, `a.Login(fiberauth.Options{…})`; `gate.RequireOwner()`, `gate.RequireAuth()` |
@@ -98,6 +98,8 @@ neokit sets these defaults. Your code can still break them.
   never the raw path or a user-supplied value.
 - **Routes that mint credentials, change the login, or hand over a stored
   secret** take `fiberauth.RefuseAPIToken` ahead of their guard.
+- **Key user records on `Identity.Issuer` and `Identity.Subject` together.**
+  A `sub` is unique only per provider, and `Email` can change.
 - **Register routes on `a.API`**, which is already mounted at the version
   prefix. `*fiber.App` is also a `fiber.Router`, so passing it by mistake
   compiles and mounts at the root.

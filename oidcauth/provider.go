@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,8 +22,9 @@ import (
 // Provider is the relying party. Construct it with [New]; it is safe for
 // concurrent use and holds no per-login state.
 type Provider struct {
-	cfg  Config
-	http *http.Client
+	cfg    Config
+	http   *http.Client
+	secure bool // BaseURL is https; read on every request, so parsed once
 
 	// Discovery is fetched once and reused. Callers that arrive while it is in
 	// flight wait for it, each up to its own deadline; a failure is remembered for
@@ -67,12 +69,19 @@ func New(cfg Config) (*Provider, error) {
 	if client == nil {
 		client = httpc.NewHTTPClient(httpc.HTTPOptions{Timeout: DefaultHTTPTimeout})
 	}
-	return &Provider{cfg: cfg, http: client, now: time.Now}, nil
+	cfg.Scopes = slices.Clone(cfg.Scopes)
+	u, err := url.Parse(cfg.BaseURL)
+	secure := err == nil && u.Scheme == "https"
+	return &Provider{cfg: cfg, http: client, secure: secure, now: time.Now}, nil
 }
 
-// Config returns the normalized configuration. The client secret is included —
-// it is the caller's own value — so do not log the result.
-func (p *Provider) Config() Config { return p.cfg }
+// Config returns the normalized configuration, client secret included: it is
+// the caller's own value. Printing or logging it omits the secret.
+func (p *Provider) Config() Config {
+	c := p.cfg
+	c.Scopes = slices.Clone(c.Scopes)
+	return c
+}
 
 // Issuer is the configured provider URL.
 func (p *Provider) Issuer() string { return p.cfg.Issuer }
@@ -91,10 +100,7 @@ func (p *Provider) PostLogoutURI() string { return p.cfg.BaseURL + p.cfg.PostLog
 // It reads the configured BaseURL, never the request: behind a TLS-terminating
 // proxy the request arrives over plain HTTP, so scheme-sniffing would drop
 // Secure on exactly the deployments that need it. See [Config.BaseURL].
-func (p *Provider) CookieSecure() bool {
-	u, err := url.Parse(p.cfg.BaseURL)
-	return err == nil && u.Scheme == "https"
-}
+func (p *Provider) CookieSecure() bool { return p.secure }
 
 // discover resolves and caches the provider metadata.
 func (p *Provider) discover(ctx context.Context) (*gooidc.Provider, error) {
@@ -223,17 +229,7 @@ func (p *Provider) Exchange(ctx context.Context, code, nonce, verifier string) (
 
 	idToken, err := prov.Verifier(&gooidc.Config{ClientID: p.cfg.ClientID}).Verify(p.clientCtx(ctx), rawID)
 	if err != nil {
-		// Signature, issuer, audience and expiry all fail here. Do NOT %w-wrap err:
-		// a failed JWKS fetch renders as "get keys failed: <status> <body>", which
-		// would put an upstream body into an admin-facing log.
-		//
-		// Expiry is worth naming because it is usually nobody's fault — a drifted
-		// container clock rejects every token, and "check the clock" is the whole
-		// fix. TokenExpiredError is typed and body-free, so lifting it is safe.
-		if _, ok := errors.AsType[*gooidc.TokenExpiredError](err); ok {
-			return Identity{}, fmt.Errorf("%w: the id_token was already expired on arrival — check the server clock", ErrTokenInvalid)
-		}
-		return Identity{}, ErrTokenInvalid
+		return Identity{}, verifyErr(err)
 	}
 
 	// Verify does NOT check the nonce; OIDC Core §3.1.3.7 makes that the relying
@@ -261,6 +257,7 @@ func (p *Provider) identityFrom(idToken *gooidc.IDToken) (Identity, error) {
 	}
 
 	id := Identity{
+		Issuer:  p.cfg.Issuer,
 		Subject: strings.TrimSpace(stringClaim(claims, "sub")),
 		Name:    strings.TrimSpace(stringClaim(claims, "name")),
 		Email:   strings.TrimSpace(stringClaim(claims, "email")),
@@ -284,7 +281,7 @@ func (p *Provider) identityFrom(idToken *gooidc.IDToken) (Identity, error) {
 }
 
 // IsOwner reports whether a group list confers ownership: membership in the
-// configured owner group (case-insensitive). With no owner group, nobody is.
+// configured owner group, ignoring ASCII case only. With no owner group, nobody is.
 //
 // Exported because an application that re-derives authorization later — after a
 // group list changed at the provider — must use the same rule this package
@@ -294,11 +291,32 @@ func (p *Provider) IsOwner(groups []string) bool {
 		return false
 	}
 	for _, g := range groups {
-		if strings.EqualFold(strings.TrimSpace(g), p.cfg.OwnerGroup) {
+		if asciiEqualFold(strings.TrimSpace(g), p.cfg.OwnerGroup) {
 			return true
 		}
 	}
 	return false
+}
+
+// asciiEqualFold is strings.EqualFold without Unicode folding, under which
+// "adminſ" (long s) or a Kelvin sign would match a different group.
+func asciiEqualFold(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range len(a) {
+		if lowerASCII(a[i]) != lowerASCII(b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func lowerASCII(c byte) byte {
+	if 'A' <= c && c <= 'Z' {
+		return c + ('a' - 'A')
+	}
+	return c
 }
 
 // stringClaim reads a string claim, tolerating its absence.
@@ -457,6 +475,33 @@ func discoveryErr(err error) error {
 	// Anything else is go-oidc's own "status: body". Keep the diagnosis, drop the
 	// payload.
 	return fmt.Errorf("%w: the provider did not return a valid discovery document", ErrDiscoveryFailed)
+}
+
+// verifyErr names why an ID token failed verification in a fixed sentence.
+// go-oidc flattens its causes into text, so they are matched here and never
+// echoed: a key-set fetch failure renders the provider's response body.
+func verifyErr(err error) error {
+	if _, ok := errors.AsType[*gooidc.TokenExpiredError](err); ok {
+		// Usually a drifted container clock, and "check the clock" is the whole fix.
+		return fmt.Errorf("%w: the id_token was already expired on arrival — check the server clock", ErrTokenInvalid)
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "fetching keys"):
+		// An availability problem, not a bad token.
+		return fmt.Errorf("%w: the provider's signing keys could not be fetched", ErrDiscoveryFailed)
+	case strings.Contains(msg, "issued by a different provider"):
+		return fmt.Errorf("%w: the id_token was issued by another provider", ErrTokenInvalid)
+	case strings.Contains(msg, "expected audience"):
+		return fmt.Errorf("%w: the id_token was issued for another client", ErrTokenInvalid)
+	case strings.Contains(msg, "before the nbf"):
+		return fmt.Errorf("%w: the id_token is not valid yet — check the server clock", ErrTokenInvalid)
+	case strings.Contains(msg, "failed to verify signature"):
+		return fmt.Errorf("%w: the id_token signature did not verify", ErrTokenInvalid)
+	case strings.Contains(msg, "malformed jwt"):
+		return fmt.Errorf("%w: the id_token is malformed", ErrTokenInvalid)
+	}
+	return ErrTokenInvalid
 }
 
 // tokenEndpointErrors is RFC 6749 §5.2's registered set of token-endpoint error

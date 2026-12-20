@@ -98,6 +98,22 @@ func TestMigrate_RejectsANilUpWithoutPanicking(t *testing.T) {
 	}
 }
 
+// user_version is a signed header field another tool or damage can set
+// negative; it was used as a slice index and panicked at boot.
+func TestMigrate_RejectsANegativeUserVersionWithoutPanicking(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	if _, err := db.Exec("PRAGMA user_version = -1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(db, []Migration{step("one", "CREATE TABLE a(x)")}); err == nil {
+		t.Fatal("a negative user_version must be refused")
+	}
+	if got := userVersion(t, db); got != -1 {
+		t.Fatalf("user_version = %d, want it left at -1", got)
+	}
+}
+
 func TestMigrateContext_HonoursCancellation(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)

@@ -42,7 +42,9 @@ type Keys struct {
 }
 
 // String, GoString and LogValue print the public key only, so a Keys that ends
-// up in a log line or a %v does not leak the signing key.
+// up in a log line or a %v does not leak the signing key. encoding/json uses
+// none of them: a struct holding a Keys, logged by slog's JSON handler, prints
+// Private. There, log the Keys itself rather than a struct around it.
 func (k Keys) String() string { return "{Public:" + k.Public + " Private:[REDACTED]}" }
 
 // GoString covers %#v, which bypasses String.

@@ -61,6 +61,27 @@ jobs:
       # Built from source at a pinned version, like govulncheck above.
       - run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run ./...
 
+  fuzz:
+    # Weekly only: the seed corpus already runs in every test job. This explores
+    # past it, 25 s per target, found by name so a new target is never skipped.
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - run: |
+          set -eu
+          grep -rn --include='*_test.go' '^func Fuzz' . |
+            sed -E 's#^(.*)/[^/]+_test\.go:[0-9]+:func (Fuzz[A-Za-z0-9_]+).*#\1 \2#' |
+            sort -u |
+            while read -r dir name; do
+              echo "::group::$dir $name"
+              go test "./${dir#./}" -run '^$' -fuzz "^$name\$" -fuzztime 25s
+              echo "::endgroup::"
+            done
+
   image:
     # The reference Dockerfile is what new services copy, so it must keep building.
     runs-on: ubuntu-latest

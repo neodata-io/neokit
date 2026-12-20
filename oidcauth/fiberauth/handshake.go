@@ -1,9 +1,11 @@
 package fiberauth
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/gofiber/fiber/v3"
@@ -60,10 +62,10 @@ const (
 // administrator switches OIDC off, or a browser holding a session cookie from
 // before would have no way to clear it.
 //
-// The handshake routes are rate-limited per peer rather than by forwarded
-// address: they are cheaper to abuse than most, since the callback triggers an
-// outbound token exchange per request, and that is exactly the case where a
-// budget keyed on a caller-written header is no budget at all.
+// The handshake routes are rate-limited per client address (c.IP(), which
+// believes a forwarded address only from a trusted proxy): the callback
+// triggers an outbound token exchange per request, so they are cheaper to abuse
+// than most.
 func (g *Gate) register(app *fiber.App) {
 	// The rate limiter is prepended to each handshake route rather than mounted on
 	// a group: Fiber runs the handlers of a route in the order given, so this is
@@ -252,12 +254,53 @@ func (g *Gate) issueSession(c fiber.Ctx, id oidcauth.Identity, issuer string, se
 		LastSeenAt: now,
 		ExpiresAt:  g.policy.ExpiryFor(now, now),
 	}
-	if err := g.sessions.CreateSession(c.Context(), sess, session.HashToken(token)); err != nil {
+	ctx := c.Context()
+	if err := g.sessions.CreateSession(ctx, sess, session.HashToken(token)); err != nil {
 		return err
 	}
-	g.logger().InfoContext(c.Context(), "signed in", "subject", id.Subject, "owner", id.Owner)
+	// Retire the session this browser held, so a copy of its cookie does not
+	// outlive a fresh sign-in.
+	if old := c.Cookies(g.sessionCookieName(secure)); old != "" {
+		if err := g.sessions.DeleteSessionByToken(ctx, session.HashToken(old)); err != nil {
+			g.logger().WarnContext(ctx, "could not end the session signed in over", logx.Err(err))
+		}
+	}
+	g.capSessions(ctx, sess)
+	g.logger().InfoContext(ctx, "signed in", "subject", id.Subject, "owner", id.Owner)
 	g.setSessionCookie(c, token, sess.ExpiresAt, secure)
 	return nil
+}
+
+// maxSessionsPerSubject bounds how many browsers one person keeps signed in
+// under one login, so a client that drops its cookie and signs in again in a
+// loop cannot grow the table without end.
+const maxSessionsPerSubject = 50
+
+// capSessions ends a person's oldest sessions past maxSessionsPerSubject,
+// keeping fresh. Housekeeping: a failure is logged, not returned.
+func (g *Gate) capSessions(ctx context.Context, fresh oidcauth.Session) {
+	list, err := g.sessions.ListSessions(ctx)
+	if err != nil {
+		g.logger().WarnContext(ctx, "could not count the person's sessions", logx.Err(err))
+		return
+	}
+	var mine []oidcauth.Session
+	for _, s := range list {
+		// An empty issuer is a row from before it was recorded, which still signs in.
+		if s.ID != fresh.ID && s.Subject == fresh.Subject && (s.Issuer == fresh.Issuer || s.Issuer == "") {
+			mine = append(mine, s)
+		}
+	}
+	if len(mine) < maxSessionsPerSubject {
+		return
+	}
+	slices.SortFunc(mine, func(a, b oidcauth.Session) int { return b.CreatedAt.Compare(a.CreatedAt) })
+	for _, s := range mine[maxSessionsPerSubject-1:] {
+		if err := g.sessions.DeleteSession(ctx, s.ID); err != nil {
+			g.logger().WarnContext(ctx, "could not end an old session", logx.Err(err))
+			return
+		}
+	}
 }
 
 // parseStateCookie splits the handshake cookie back into its parts and

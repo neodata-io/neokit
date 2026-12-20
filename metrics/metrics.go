@@ -35,19 +35,21 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.opentelemetry.io/contrib/instrumentation/runtime"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	promexporter "go.opentelemetry.io/otel/exporters/prometheus"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/sdk/resource"
 	semconv "go.opentelemetry.io/otel/semconv/v1.41.0"
-
-	"github.com/neodata-io/neokit/logx"
 )
 
 // Config is the application-supplied identity for the metered service — the same
@@ -110,19 +112,18 @@ func Init(ctx context.Context, cfg Config) (Pipeline, error) {
 		reg := prometheus.NewRegistry()
 		exp, err := promexporter.New(promexporter.WithRegisterer(reg))
 		if err != nil {
-			log.Warn("metrics endpoint disabled: Prometheus reader init failed", logx.Err(err))
+			log.Warn("metrics endpoint disabled: Prometheus reader init failed", slog.Any("error", err))
 		} else {
 			readers = append(readers, exp)
 			handler = promhttp.HandlerFor(reg, promhttp.HandlerOpts{})
 		}
 	}
 
-	// The same standard env var the SDK's exporter reads, plus the signal-specific
-	// override so metrics can point at a different collector than traces (e.g.
-	// traces → Tempo, metrics → Prometheus's OTLP receiver).
-	endpoint := os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+	// Read in the SDK's order, signal-specific first, so the log names the real
+	// target; metrics may go elsewhere than traces (e.g. Prometheus's OTLP receiver).
+	endpoint := os.Getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")
 	if endpoint == "" {
-		endpoint = os.Getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")
+		endpoint = os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
 	}
 	if endpoint != "" {
 		// OTLP/HTTP only. The exporter reads the endpoint and the other transport
@@ -130,12 +131,12 @@ func Init(ctx context.Context, cfg Config) (Pipeline, error) {
 		// standard OTel configuration works unchanged.
 		exp, err := otlpmetrichttp.New(ctx)
 		if err != nil {
-			log.Warn("metrics push disabled: OTLP metric exporter init failed", logx.Err(err))
+			log.Warn("metrics push disabled: OTLP metric exporter init failed", slog.Any("error", err))
 			endpoint = ""
 		} else {
 			// The PeriodicReader's export interval is the SDK default (60s); we keep it
 			// rather than inventing a bespoke knob.
-			readers = append(readers, sdkmetric.NewPeriodicReader(exp))
+			readers = append(readers, sdkmetric.NewPeriodicReader(exporter{Exporter: exp, log: log, host: hostOf(endpoint)}))
 		}
 	}
 
@@ -146,22 +147,7 @@ func Init(ctx context.Context, cfg Config) (Pipeline, error) {
 		return disabled, nil
 	}
 
-	// Same resource construction as tracing.Init, so a span and the same service's
-	// metrics carry an identical service.name/version and line up in Grafana.
-	res, err := resource.New(ctx,
-		resource.WithFromEnv(),
-		resource.WithTelemetrySDK(),
-		resource.WithAttributes(
-			semconv.ServiceName(cfg.ServiceName),
-			semconv.ServiceVersion(cfg.Version),
-		),
-	)
-	if err != nil {
-		res = resource.NewSchemaless(
-			semconv.ServiceName(cfg.ServiceName),
-			semconv.ServiceVersion(cfg.Version),
-		)
-	}
+	res := newResource(ctx, cfg)
 
 	opts := []sdkmetric.Option{sdkmetric.WithResource(res)}
 	for _, r := range readers {
@@ -177,7 +163,7 @@ func Init(ctx context.Context, cfg Config) (Pipeline, error) {
 		runtime.WithMeterProvider(mp),
 		runtime.WithMinimumRefreshInterval(runtimeReadInterval),
 	); err != nil {
-		log.Warn("runtime metrics instrumentation failed to start", logx.Err(err))
+		log.Warn("runtime metrics instrumentation failed to start", slog.Any("error", err))
 	}
 
 	log.Info("metrics enabled", "pull", handler != nil, "push", hostOf(endpoint))
@@ -193,4 +179,54 @@ func hostOf(endpoint string) string {
 		return u.Host
 	}
 	return "(unparseable)"
+}
+
+// exporter logs a failed push itself, redacted, at WARN. It reports success to
+// the SDK, which would otherwise pass on the raw error: the full URL and the
+// collector's response body.
+type exporter struct {
+	sdkmetric.Exporter
+	log  *slog.Logger
+	host string
+}
+
+func (e exporter) Export(ctx context.Context, rm *metricdata.ResourceMetrics) error {
+	if err := e.Exporter.Export(ctx, rm); err != nil {
+		e.log.Warn("metrics export failed", "endpoint", e.host, "error", redact(err))
+	}
+	return nil
+}
+
+var urlPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"']+`)
+
+// redact replaces every URL in err with its host and drops a response body.
+func redact(err error) string {
+	msg, _, _ := strings.Cut(err.Error(), " (body:")
+	return urlPattern.ReplaceAllStringFunc(msg, func(u string) string {
+		trimmed := strings.TrimRight(u, ":,;.)")
+		return hostOf(trimmed) + u[len(trimmed):]
+	})
+}
+
+// newResource names the service like tracing's does, so spans and metrics line
+// up. Empty name and version are left out so OTEL_SERVICE_NAME still applies.
+func newResource(ctx context.Context, cfg Config) *resource.Resource {
+	var attrs []attribute.KeyValue
+	if cfg.ServiceName != "" {
+		attrs = append(attrs, semconv.ServiceName(cfg.ServiceName))
+	}
+	if cfg.Version != "" {
+		attrs = append(attrs, semconv.ServiceVersion(cfg.Version))
+	}
+	// WithAttributes is last, so the application's name wins over the env's.
+	res, err := resource.New(ctx,
+		resource.WithFromEnv(),
+		resource.WithTelemetrySDK(),
+		resource.WithAttributes(attrs...),
+	)
+	if err != nil {
+		// A malformed OTEL_RESOURCE_ATTRIBUTES: keep at least the application's own.
+		res = resource.NewSchemaless(attrs...)
+	}
+	return res
 }

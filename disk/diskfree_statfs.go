@@ -4,6 +4,7 @@ package disk
 
 import (
 	"fmt"
+	"math"
 	"syscall"
 )
 
@@ -29,8 +30,13 @@ func Usage(path string) (free, total int64, err error) {
 	if err := syscall.Statfs(dir, &st); err != nil {
 		return 0, 0, fmt.Errorf("disk: statfs %q: %w", dir, err)
 	}
-	// Bsize is int64 on Linux, uint32 on macOS; widen both to uint64 so the
-	// arithmetic compiles on every target above.
-	bsize := uint64(st.Bsize)
-	return int64(uint64(st.Bavail) * bsize), int64(uint64(st.Blocks) * bsize), nil
+	bsize := blockSize(&st)
+	return clampInt64(uint64(st.Bavail) * bsize), clampInt64(uint64(st.Blocks) * bsize), nil
+}
+
+func clampInt64(v uint64) int64 {
+	if v > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(v)
 }

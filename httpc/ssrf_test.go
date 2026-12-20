@@ -220,14 +220,21 @@ func TestPoliciesCoverTheRangesBetweenPrivateAndPublic(t *testing.T) {
 		{"192.0.0.192", true, true},   // Oracle Cloud legacy metadata
 
 		// NAT64 and 6to4 are judged by the IPv4 address they translate to.
-		{"64:ff9b::a9fe:a9fe", true, true},    // 169.254.169.254
-		{"64:ff9b::7f00:1", true, true},       // 127.0.0.1
-		{"64:ff9b::a00:5", true, false},       // 10.0.0.5
-		{"64:ff9b::808:808", false, false},    // 8.8.8.8 — DNS64 must keep working
-		{"2002:a9fe:a9fe::1", true, true},     // 169.254.169.254
-		{"2002:c0a8:101::1", true, false},     // 192.168.1.1
-		{"2002:808:808::1", false, false},     // 8.8.8.8
-		{"64:ff9b:1::a9fe:a9fe", true, false}, // local-use NAT64 prefix
+		{"64:ff9b::a9fe:a9fe", true, true}, // 169.254.169.254
+		{"64:ff9b::7f00:1", true, true},    // 127.0.0.1
+		{"64:ff9b::a00:5", true, false},    // 10.0.0.5
+		{"64:ff9b::808:808", false, false}, // 8.8.8.8 — DNS64 must keep working
+		{"2002:a9fe:a9fe::1", true, true},  // 169.254.169.254
+		{"2002:c0a8:101::1", true, false},  // 192.168.1.1
+		{"2002:808:808::1", false, false},  // 8.8.8.8
+
+		// Local-use NAT64 is site-specific, so the strict policy refuses all of
+		// it; the weaker one still judges the IPv4 in its last 32 bits.
+		{"64:ff9b:1::a9fe:a9fe", true, true}, // 169.254.169.254
+		{"64:ff9b:1::6464:64c8", true, true}, // 100.100.100.200, Alibaba metadata
+		{"64:ff9b:1::7f00:1", true, true},    // 127.0.0.1
+		{"64:ff9b:1::a00:5", true, false},    // 10.0.0.5
+		{"64:ff9b:1::808:808", true, false},  // 8.8.8.8
 
 		// Deprecated IPv6 forms that some stacks route to the IPv4 inside them,
 		// so neither policy lets them through.
@@ -380,5 +387,26 @@ func TestSafeAbsoluteURLRefusesAZonedHost(t *testing.T) {
 		if httpc.SafeAbsoluteURL(raw) {
 			t.Errorf("SafeAbsoluteURL(%q) = true, want false", raw)
 		}
+	}
+}
+
+// A caller-chosen host chooses the response headers too, and Go's default 10 MiB
+// limit lets one reply put megabytes of chosen text into an error and a log.
+func TestGuardedTransportRefusesAnOversizedResponseHeader(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Junk", strings.Repeat("a", 128<<10))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	allowEverything := func(netip.Addr) bool { return false }
+	client := httpc.NewHTTPClient(httpc.HTTPOptions{
+		Transport: httpc.GuardedTransport(allowEverything),
+		Retry:     &httpc.RetryConfig{},
+	})
+	resp, err := client.Get(srv.URL) //nolint:bodyclose // err path returns no body
+	if err == nil {
+		resp.Body.Close()
+		t.Fatal("a 128 KiB response header was accepted")
 	}
 }

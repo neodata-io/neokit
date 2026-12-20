@@ -96,3 +96,11 @@ func TestRandomTokenIsUnpredictable(t *testing.T) {
 		seen[tok] = true
 	}
 }
+
+// A sub is unique only per issuer, so the identity a session projects names both.
+func TestASessionsIdentityNamesItsIssuer(t *testing.T) {
+	id := session.Session{Issuer: "https://id.example.com", Subject: "u-1"}.Identity()
+	if id.Issuer != "https://id.example.com" || id.Subject != "u-1" {
+		t.Errorf("identity = %+v, want the session's issuer and subject", id)
+	}
+}

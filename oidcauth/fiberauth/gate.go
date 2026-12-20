@@ -56,7 +56,9 @@ package fiberauth
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -65,6 +67,7 @@ import (
 
 	"github.com/neodata-io/neokit/apitoken"
 	"github.com/neodata-io/neokit/app"
+	"github.com/neodata-io/neokit/errs"
 	"github.com/neodata-io/neokit/fiberx"
 	"github.com/neodata-io/neokit/jobs"
 	"github.com/neodata-io/neokit/oidcauth"
@@ -77,7 +80,7 @@ import (
 // had to remember to move the gate's too. See [app.DefaultAPIBase] and
 // [app.DefaultAuthBase].
 
-// DefaultRateLimit caps handshake attempts per minute per peer.
+// DefaultRateLimit caps handshake attempts per minute per client address.
 //
 // The callback route makes this server POST the provider's token endpoint, so
 // without a limit an unauthenticated caller can use it as an amplifier aimed at
@@ -114,7 +117,8 @@ type Options struct {
 
 	// CookiePrefix namespaces the two cookies: "{prefix}_session" and
 	// "{prefix}_auth_state". Defaults to the app's name, lowercased, so two
-	// services on one host do not share a cookie.
+	// services on one host do not share a cookie. One that is no valid cookie
+	// name is logged as an error and sanitised like the default.
 	//
 	// Choose it once and keep it: changing it signs everyone out, because the
 	// browser still holds a cookie under the old name that nothing reads.
@@ -124,7 +128,7 @@ type Options struct {
 	// [oidcauth.DefaultPolicy].
 	Policy oidcauth.Policy
 
-	// RateLimit caps handshake requests per minute per peer. Zero means
+	// RateLimit caps handshake requests per minute per client address. Zero means
 	// [DefaultRateLimit]; negative disables it.
 	RateLimit int
 
@@ -193,8 +197,10 @@ type Gate struct {
 	handshakeBase string
 	rateLimit     int
 
-	sessionCookie string // "{prefix}_session"
-	stateCookie   string // "{prefix}_auth_state"
+	// Cookie names, plain and __Host- prefixed, built once: they are read on
+	// every request.
+	sessionCookie, sessionCookieHost string // "{prefix}_session"
+	stateCookie, stateCookieHost     string // "{prefix}_auth_state"
 
 	onFailure func(c fiber.Ctx, reason Reason, cause error) error
 
@@ -207,7 +213,8 @@ type Gate struct {
 	// now is the clock, injectable for tests. Never nil after New.
 	now func() time.Time
 
-	// sweepJob prunes expired sessions, when the store supports it. See Run.
+	// sweepJob prunes expired sessions, when the store supports it, and expired
+	// API tokens. See Run.
 	sweepJob jobs.Job
 	hasSweep bool
 }
@@ -223,15 +230,17 @@ type Gate struct {
 //
 // It cannot fail: a gate with no Provider is a working gate that is switched off.
 //
-// The expired-session sweep is discovered here too, in [Gate.Run] — a store
-// that can prune is pruned without a second call to remember, including when
-// the gate is off, since the rows an earlier configuration created outlive it.
-// Start it with safe.Go(a.Context(), "session sweep", func() { gate.Run(a.Context()) });
-// it's the caller's job now, not New's.
+// New also builds the expired-session and expired-token sweep, including when
+// the gate is off, since rows an earlier configuration created outlive it. It
+// does not start it: [Gate.Run] does, and neokit.App.Login calls that for you.
 func New(a *app.App, o Options) *Gate {
 	prefix := strings.TrimSpace(o.CookiePrefix)
-	if prefix == "" {
+	badPrefix := prefix != "" && !validCookieName(prefix+"_auth_state")
+	switch {
+	case prefix == "":
 		prefix = cookiePrefixFor(a.Name)
+	case badPrefix:
+		prefix = cookiePrefixFor(prefix)
 	}
 	g := &Gate{
 		provider:      o.Provider,
@@ -250,8 +259,15 @@ func New(a *app.App, o Options) *Gate {
 		tokenMaxAge:   orDefaultAge(o.TokenMaxAge, DefaultTokenMaxAge),
 		now:           time.Now,
 	}
+	g.sessionCookieHost, g.stateCookieHost = hostPrefix+g.sessionCookie, hostPrefix+g.stateCookie
 	if g.rateLimit == 0 {
 		g.rateLimit = DefaultRateLimit
+	}
+	if badPrefix {
+		// Fiber drops a cookie with an invalid name without a word, so every login
+		// would fail as "expired".
+		g.logger().Error("Options.CookiePrefix is not a valid cookie name; using a sanitised one",
+			"cookie_prefix", strings.TrimSpace(o.CookiePrefix), "using", prefix)
 	}
 	if g.onFailure == nil {
 		g.onFailure = defaultFailureHandler(o.LoginFailurePath, orDefault(o.ReasonParam, "reason"))
@@ -262,8 +278,15 @@ func New(a *app.App, o Options) *Gate {
 	if g.sessions == nil && g.Enabled() {
 		g.logger().Error("login is configured but Options.Sessions is nil; sign-in will fail")
 	}
-	if p := g.Provider(); p != nil && p.Config().OwnerGroup == "" {
-		g.logger().Warn("login is configured without an owner group; no one is an owner")
+	if p := g.Provider(); p != nil {
+		cfg := p.Config()
+		if cfg.OwnerGroup == "" {
+			g.logger().Warn("login is configured without an owner group; no one is an owner")
+		}
+		if cfg.CallbackPath != g.CallbackPath() {
+			g.logger().Error("the provider's callback path is not the gate's; the provider will reject sign-in",
+				"provider_callback_path", cfg.CallbackPath, "gate_callback_path", g.CallbackPath())
+		}
 	}
 
 	if g.required && !g.Enabled() {
@@ -285,18 +308,63 @@ func New(a *app.App, o Options) *Gate {
 
 	// The sweep runs whether or not login is configured — a store outlives the
 	// login that filled it, and nothing else prunes it.
-	if job, ok := oidcauth.SweepJob(g.sessions, g.logger()); ok {
-		g.sweepJob = job
-		g.hasSweep = true
-	}
+	g.sweepJob, g.hasSweep = g.buildSweep()
 	return g
 }
 
-// Run runs the session-expiry sweep job until ctx is done, if the session store
-// supports pruning in bulk (see [oidcauth.SweepJob]); it's a no-op that returns
-// immediately otherwise. Start it unconditionally with
-// safe.Go(a.Context(), "session sweep", func() { gate.Run(a.Context()) }) — independent of
-// whether a login is configured.
+// buildSweep is one daily job for both stores: expired sessions, when the store
+// can prune in bulk, and expired API tokens, which grant nothing and no longer
+// count toward the per-person limit.
+func (g *Gate) buildSweep() (jobs.Job, bool) {
+	job, sweepsSessions := oidcauth.SweepJob(g.sessions, g.logger())
+	if g.tokens == nil {
+		return job, sweepsSessions
+	}
+	sweepSessions := job.Do
+	if !sweepsSessions {
+		job = jobs.Job{
+			Name: "oidc-session-sweep", Every: oidcauth.SweepInterval,
+			Timeout: 30 * time.Second, RunAtStart: true, Log: g.logger(),
+		}
+	}
+	job.Do = func(ctx context.Context) error {
+		var err error
+		if sweepSessions != nil {
+			err = sweepSessions(ctx)
+		}
+		return errors.Join(err, g.pruneTokens(ctx))
+	}
+	return job, true
+}
+
+// pruneTokens deletes expired API tokens through the Store interface, so a
+// store of the application's own is pruned too.
+func (g *Gate) pruneTokens(ctx context.Context) error {
+	tokens, err := g.tokens.ListAllTokens(ctx)
+	if err != nil {
+		return err
+	}
+	now, n := g.now().UTC(), 0
+	for _, t := range tokens {
+		if t.Live(now) {
+			continue
+		}
+		if err := g.tokens.RevokeToken(ctx, t.ID); err != nil && !errors.Is(err, errs.ErrNotFound) {
+			return err
+		}
+		n++
+	}
+	if n > 0 {
+		g.logger().InfoContext(ctx, "swept expired API tokens", "count", n)
+	}
+	return nil
+}
+
+// Run runs the sweep until ctx is done: expired sessions, if the session store
+// supports pruning in bulk (see [oidcauth.SweepJob]), and expired API tokens
+// when [Options.Tokens] is set. With neither it returns at once. Start it
+// whether or not a login is configured, with
+// safe.Go(a.Context(), "session sweep", func() { gate.Run(a.Context()) }).
 func (g *Gate) Run(ctx context.Context) {
 	if !g.hasSweep {
 		return
@@ -346,9 +414,7 @@ func (g *Gate) Enabled() bool { return g.Provider() != nil }
 func (g *Gate) LoginPath() string { return g.handshakeBase + "/login" }
 
 // CallbackPath is the OIDC redirect URI's path. It must agree with the
-// provider's [oidcauth.Config.CallbackPath], and nothing here enforces that: a
-// caller that overrides one without the other gets a redirect URI the identity
-// provider rejects.
+// provider's [oidcauth.Config.CallbackPath]; [New] logs an error when it does not.
 func (g *Gate) CallbackPath() string { return g.handshakeBase + "/callback" }
 
 // LogoutPath ends the local session.
@@ -359,6 +425,11 @@ func (g *Gate) WhoamiPath() string { return g.apiBase + "/auth/whoami" }
 
 // SessionsPath is the owner-only session list.
 func (g *Gate) SessionsPath() string { return g.apiBase + "/auth/sessions" }
+
+// validCookieName reports whether Fiber will send a cookie of this name.
+func validCookieName(name string) bool {
+	return (&http.Cookie{Name: name, Value: "x"}).Valid() == nil //nolint:gosec // never sent; only checks the name
+}
 
 // cookiePrefixFor makes an app name safe as a cookie name: lowercase letters,
 // digits, '-' and '_', anything else becoming '-'.

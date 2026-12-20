@@ -144,7 +144,7 @@ service can rely on in the next.
 | Client address | The connection's own peer; forwarded headers ignored | `TRUSTED_PROXIES` |
 | Cross-site reads | None: CORS allows no origin until `CORS_ORIGINS` names one | `CORS_ORIGINS` |
 | Logs and spans | Route templates only, never raw paths; a client's `X-Request-Id` kept only if short and plain | — |
-| Metrics | Route templates only; served to a direct scrape by an allowed host name, refused through a trusted proxy or with a forwarding header unless `METRICS_TOKEN` is set | `METRICS_TOKEN` |
+| Metrics | Route templates only; served to a direct scrape by an allowed host name, refused through a trusted proxy or with a forwarding header unless `METRICS_TOKEN` is set; boot warns when it is unset off loopback | `METRICS_TOKEN` |
 | Outbound calls | `httpc` clients are bounded, retried, and can refuse internal addresses | `httpc.GuardedTransport` |
 
 The cross-site check is the one to understand rather than just leave on. It
@@ -202,4 +202,6 @@ fail. A test that passes either way is documentation, not a check.
    open.
 9. Keep the `Dockerfile`: it builds a static binary into an image with no shell
    that runs as an unprivileged user, with the database on the `/data` volume.
-   Build it with `--build-arg PKG=./cmd/api` once `go.mod` sits beside it.
+   Build it with `--build-arg PKG=./cmd/api` once `go.mod` sits beside it, and
+   pass `VERSION` and `COMMIT` as build args: the context has no `.git`, so
+   without them the image reports `dev`.

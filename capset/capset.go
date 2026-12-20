@@ -103,8 +103,9 @@ func all[C any, E any](s *Set[E]) []C {
 	return out
 }
 
-// ByName maps each implementor of C to its component's name. The map is a copy,
-// so prefer [Of] for a single lookup.
+// ByName maps each implementor of C to its component's name. Of two components
+// with one name the first registered wins, as in [First]. The map is a copy, so
+// prefer [Of] for a single lookup.
 //
 // Panics if the set was built with a nil name function.
 func ByName[C any, E any](s *Set[E]) map[string]C { return maps.Clone(byName[C](s)) }
@@ -126,7 +127,9 @@ func byName[C any, E any](s *Set[E]) map[string]C {
 	out := make(map[string]C)
 	for _, it := range s.items {
 		if c, ok := any(it).(C); ok {
-			out[s.name(it)] = c
+			if _, taken := out[s.name(it)]; !taken {
+				out[s.name(it)] = c
+			}
 		}
 	}
 
@@ -141,7 +144,8 @@ func byName[C any, E any](s *Set[E]) map[string]C {
 //
 // That zero is the contract: "non-nil means available" is what every caller
 // branches on, so a missing capability reads as an absent one rather than
-// needing a second return value at every call site.
+// needing a second return value at every call site. A typed nil registered as a
+// component (a nil *T) is not a nil interface, so it reads as available.
 func Of[C any, E any](s *Set[E], name string) C {
 	return byName[C](s)[name]
 }

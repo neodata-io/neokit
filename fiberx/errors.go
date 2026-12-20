@@ -10,6 +10,8 @@ package fiberx
 import (
 	"errors"
 	"log/slog"
+	"net/http"
+	"strings"
 
 	"github.com/neodata-io/neokit/errs"
 	"github.com/neodata-io/neokit/logx"
@@ -66,7 +68,8 @@ func NewErrors(m DomainMapper) *Errors {
 
 // FieldError is one field-level validation failure, machine-readable so a client
 // can map it to a form field instead of parsing a sentence: `field` is the JSON
-// field name, `code` the stable validator slug (`required`, `email`, `min`, …),
+// path to the field (`name`, `owner.name`, `items[1].name`, `[0].name` in an
+// array body), `code` the stable validator slug (`required`, `email`, `min`, …),
 // `message` a human string. It rides in APIError.Fields for a validation failure.
 type FieldError struct {
 	Field   string `json:"field"`
@@ -133,9 +136,34 @@ func (e *Errors) Render(c fiber.Ctx, err error) error {
 		// code; derive one from the status so the machine-readable field is never
 		// absent. The cause (if any) was already logged by Fail; a hand-rolled
 		// NewError has none to log.
-		return c.Status(fe.Code).JSON(fiber.Map{"error": fe.Message, "code": CodeForStatus(fe.Code)})
+		msg := fe.Message
+		if refusedByServer(c) {
+			// Fiber's message for a request fasthttp could not parse quotes the raw
+			// request, so the client gets the status text and the log a cut-down reason.
+			msg = http.StatusText(fe.Code)
+			e.logger().Log(c.Context(), slog.LevelWarn, "request refused",
+				"status", fe.Code, "reason", refusalReason(fe.Message))
+		}
+		return c.Status(fe.Code).JSON(fiber.Map{"error": msg, "code": CodeForStatus(fe.Code)})
 	}
 	return e.WriteError(c, err)
+}
+
+// refusedByServer reports whether c is a request fasthttp refused before routing.
+// Fiber answers those on a fresh RequestCtx, which no connection has counted.
+func refusedByServer(c fiber.Ctx) bool {
+	return c.RequestCtx().ConnRequestNum() == 0
+}
+
+// refusalReason keeps the parser's own words and drops the request bytes it
+// quotes after them, which can hold another header's secret.
+func refusalReason(msg string) string {
+	for _, marker := range []string{`"`, "buffer size", "contents"} {
+		if i := strings.Index(msg, marker); i >= 0 {
+			msg = msg[:i]
+		}
+	}
+	return strings.TrimRight(msg[:min(len(msg), 200)], " :,")
 }
 
 // WriteError maps an error to an appropriate HTTP status and machine code, and
@@ -272,8 +300,16 @@ func CodeForStatus(status int) string {
 		return "forbidden"
 	case fiber.StatusNotFound:
 		return "not_found"
+	case fiber.StatusMethodNotAllowed:
+		return "method_not_allowed"
+	case fiber.StatusRequestTimeout:
+		return "request_timeout"
 	case fiber.StatusConflict:
 		return "conflict"
+	case fiber.StatusRequestEntityTooLarge:
+		return "content_too_large"
+	case fiber.StatusRequestHeaderFieldsTooLarge:
+		return "headers_too_large"
 	case fiber.StatusPreconditionFailed:
 		return "precondition_failed"
 	case fiber.StatusUnsupportedMediaType:

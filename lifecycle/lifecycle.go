@@ -72,9 +72,9 @@ type Stack struct {
 // Push registers a teardown step. Steps run in reverse registration order, so
 // push each one immediately after building the resource it releases.
 //
-// A nil fn is ignored rather than deferred into a panic at shutdown: the natural
-// `stack.Push("store", store.Close)` on a nil store is a wiring mistake worth
-// surviving, since the alternative crashes the one path that must not crash.
+// A nil fn is ignored rather than deferred into a panic at shutdown. A method
+// value is never nil, even on a nil receiver: `stack.Push("store", store.Close)`
+// on a nil *Store registers a step that panics, which Shutdown recovers.
 //
 // Pushing after [Stack.Shutdown] is a no-op and is logged — the step would never
 // run, and dropping it silently would leave a resource open with nothing to say so.
@@ -92,12 +92,10 @@ func (s *Stack) Push(name string, fn Step) {
 }
 
 // PushCloser adapts an ordinary Close() error — the shape most libraries expose
-// — into a step.
+// — into a step. A nil closer is ignored; a nil pointer in one is not, since
+// spotting it needs reflection, and its panic at shutdown is recovered.
 func (s *Stack) PushCloser(name string, closer interface{ Close() error }) {
-	if closer == nil {
-		return
-	}
-	s.Push(name, func(context.Context) error { return closer.Close() })
+	s.Push(name, Closer(closer))
 }
 
 // Closer adapts an ordinary Close() error into a [Step], for a caller that holds

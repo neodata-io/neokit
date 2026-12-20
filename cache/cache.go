@@ -38,7 +38,7 @@ const retryBackoff = 5 * time.Second
 // single fetch; the other callers wait and share its result, error included
 // (single-flight).
 type Cache struct {
-	mu         sync.Mutex
+	mu         sync.RWMutex // read-locked for a lookup, so hits on distinct keys do not queue
 	entries    map[string]*entry
 	order      []string // insertion order of live keys, for FIFO eviction
 	maxEntries int
@@ -167,6 +167,10 @@ func load[T any](e *entry, key string, ttl time.Duration) (v T, st Status, hit, 
 // hours ago. Two kinds of value are never overdue. One kept alive through an
 // outage: its retries run behind the readers, or every one of them would wait
 // out a dead upstream. And one a refresh is already fetching. e.mu must be held.
+func (e *entry) overdue(ttl time.Duration) bool {
+	return e.loaded && !e.failed && !e.refreshing && !time.Now().Before(e.expires.Add(ttl))
+}
+
 // as is v.(T), except that a nil v is T's zero when T is an interface type: a
 // fetch that returned a nil interface stored exactly that.
 func as[T any](v any) (T, bool) {
@@ -177,17 +181,19 @@ func as[T any](v any) (T, bool) {
 	return zero, v == nil && any(zero) == nil
 }
 
-func (e *entry) overdue(ttl time.Duration) bool {
-	return e.loaded && !e.failed && !e.refreshing && !time.Now().Before(e.expires.Add(ttl))
-}
-
 func (c *Cache) entryFor(key string) *entry {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if e := c.entries[key]; e != nil {
+	c.mu.RLock()
+	e := c.entries[key]
+	c.mu.RUnlock()
+	if e != nil {
 		return e
 	}
-	e := &entry{}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e := c.entries[key]; e != nil { // inserted since the read lock
+		return e
+	}
+	e = &entry{}
 	c.entries[key] = e
 	c.order = append(c.order, key)
 	// Evict the oldest keys once over the cap. A goroutine still fetching an
@@ -207,8 +213,8 @@ func (c *Cache) entryFor(key string) *entry {
 // live entries: an expired entry still occupies a slot until it is evicted,
 // which is what the cap governs.
 func (c *Cache) Len() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	return len(c.entries)
 }
 
@@ -222,9 +228,9 @@ func (c *Cache) Len() int {
 func (c *Cache) Invalidate(key string) {
 	// Looked up, not created: a key that was never fetched has nothing to drop,
 	// and minting an entry for it would evict one that does.
-	c.mu.Lock()
+	c.mu.RLock()
 	e := c.entries[key]
-	c.mu.Unlock()
+	c.mu.RUnlock()
 	if e == nil {
 		return
 	}
@@ -253,8 +259,9 @@ func (c *Cache) Invalidate(key string) {
 //   - Cold (never loaded, or just invalidated) — fn runs synchronously, once, with
 //     concurrent callers queueing and sharing the result.
 //
-// A value is therefore at most two ttls old when served, unless its upstream is
-// failing — which [Fetch] reports.
+// A value is therefore at most two ttls old when served, plus the time a refresh
+// already under way takes (at most 20 seconds), unless its upstream is failing —
+// which [Fetch] reports.
 //
 // fn receives a context owned by the cache, NOT the caller's. That is load-bearing
 // twice over: a background revalidation outlives the request that triggered it, so

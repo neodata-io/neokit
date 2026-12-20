@@ -19,10 +19,9 @@ import (
 
 // Base is the settings that are the same in every service.
 //
-// DatabasePath is carried as a value only: nothing in neokit opens a database.
-// Which store an application uses — or whether it has one at all — is its own
-// decision, and a builder that assumed SQLite would be wrong for the next
-// project.
+// DatabasePath is carried as a value only: app.New opens no database. Which
+// store an application uses, if any, is its own decision; the root neokit
+// package's App.Database is the one place that opens it, when called.
 type Base struct {
 	// Port is the application listener's port.
 	Port int `env:"PORT" envDefault:"8080"`
@@ -47,8 +46,9 @@ type Base struct {
 	// AllowedHosts is the host names this service answers to beyond those no
 	// stranger can own (IP addresses, localhost, single labels, .lan, .local, …),
 	// comma-separated: "app.example.com", ".example.com" for a domain and its
-	// subdomains, or "*" to answer to any name. Any other name gets 403, which is
-	// what stops DNS rebinding. See fiberx.HostGuard.
+	// subdomains, a URL, or "*" to answer to any name. Any other name gets 403,
+	// which is what stops DNS rebinding; any other entry fails at boot. See
+	// fiberx.HostGuard.
 	AllowedHosts []string `env:"ALLOWED_HOSTS" envSeparator:","`
 
 	// TrustedProxies is the addresses or CIDR ranges of the reverse proxies in
@@ -82,7 +82,7 @@ type Base struct {
 	// forwarding header gets 403. A proxy that adds no such header looks direct,
 	// so set it behind one, and wherever the port is reachable from anywhere you
 	// would not hand a traffic profile to; Prometheus sends it with
-	// `authorization:`.
+	// `authorization:`. Empty with BindAddr off loopback logs a warning at boot.
 	MetricsToken string `env:"METRICS_TOKEN"`
 
 	// DatabasePath is passed through to whatever store the application opens.

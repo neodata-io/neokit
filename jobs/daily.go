@@ -85,9 +85,13 @@ func (d Daily) Run(ctx context.Context) {
 	}
 }
 
+// maxSleep bounds one timer: a forward clock step (NTP after boot) makes a run
+// late by at most this much.
+const maxSleep = time.Minute
+
 // sleepUntil waits until [Daily.Now] reaches target; false means ctx ended first.
-// The timer counts elapsed time, not wall-clock time, so the clock is re-read
-// when it fires and the wait re-armed if a step backwards left the target ahead.
+// The timer counts elapsed time, not wall-clock time, so it sleeps in short
+// slices and re-reads the clock after each, whichever way the clock stepped.
 func (d Daily) sleepUntil(ctx context.Context, target time.Time) bool {
 	for {
 		// Derived from Daily.Now, not time.Until: an injected clock must control
@@ -96,7 +100,7 @@ func (d Daily) sleepUntil(ctx context.Context, target time.Time) bool {
 		if remaining <= 0 {
 			return ctx.Err() == nil
 		}
-		wait := time.NewTimer(remaining)
+		wait := time.NewTimer(min(remaining, maxSleep))
 		select {
 		case <-ctx.Done():
 			wait.Stop()
@@ -132,9 +136,9 @@ func (d Daily) Start(ctx context.Context) {
 // the fire time stable across a DST transition.
 //
 // On a spring-forward day the target time may not exist locally (02:30 where the
-// clock jumps 02:00→03:00). time.Date normalises that to the equivalent instant,
-// so the job fires an hour later on that one day rather than being skipped —
-// running late beats not running.
+// clock jumps 02:00→03:00). time.Date then picks an instant in either zone: an
+// hour later in some (Brussels), an hour earlier in others (New York), where a
+// process started inside that hour skips the day.
 func (d Daily) Next(from time.Time) time.Time {
 	next := time.Date(from.Year(), from.Month(), from.Day(), d.Hour, d.Minute, 0, 0, from.Location())
 	if !next.After(from) {
@@ -144,24 +148,9 @@ func (d Daily) Next(from time.Time) time.Time {
 }
 
 func (d Daily) tick(ctx context.Context) {
-	if d.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, d.Timeout)
-		defer cancel()
-	}
-
-	var err error
-	if panicked := safe.Do("job:"+d.Name, func() { err = d.Do(ctx) }); panicked {
-		return // already logged with a stack trace by safe.Do
-	}
-	if err == nil {
-		return
-	}
-	if d.OnError != nil {
-		d.OnError(ctx, err)
-		return
-	}
-	d.logger().WarnContext(ctx, "daily job failed", "job", d.Name, slog.Any("error", err))
+	runTick(ctx, d.Name, d.Timeout, d.Do, d.OnError, func(err error) {
+		d.logger().WarnContext(ctx, "daily job failed", "job", d.Name, slog.Any("error", err))
+	})
 }
 
 func (d Daily) now() time.Time {

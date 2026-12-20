@@ -5,6 +5,128 @@ Changes a service built on neokit could notice. Releases are minor tags only
 
 ## Unreleased
 
+### Security
+
+- **`fiberx`: a request the server refuses is no longer echoed back.** Fiber
+  answered a malformed request with fasthttp's parser error, which quotes the
+  raw request, headers and credentials included. The client gets the status
+  text; the log gets a cut-down reason.
+- **`app`: `/healthz` and `/metrics` carry the security headers**, and boot
+  warns when `METRICS_TOKEN` is unset on an address other than loopback.
+- **`app`: an `ALLOWED_HOSTS` entry that is not a host, `.domain`, URL or `*`
+  fails at boot.** `*.example.com` used to be accepted and match nothing;
+  `fiberx.HostGuard` panics on such an entry.
+- **`fiberx.SecurityHeaders` panics on an `HSTS` under one second**, which went
+  out as `max-age=0` and told browsers to forget HSTS.
+- **`httpc`: upstream-chosen text is cut short.** `GuardedTransport` refuses
+  response headers over 64 KiB (Go's default is 10 MiB), and `Redact`,
+  `DebugRing.Push` and `Image` cut an upstream's error text or Content-Type to
+  512 bytes, so a bad `Location` header no longer makes a megabyte error.
+- **`httpc.IsInternalAddr` judges local-use NAT64 (`64:ff9b:1::/48`) by its
+  embedded IPv4**, so metadata and loopback addresses behind it are refused.
+- **`webpush/delivery` no longer logs a push endpoint's rejection body**, which
+  the browser that registered the endpoint chooses; only status and host.
+- **`tracing`, `metrics`: a failed OTLP export is logged at WARN naming only the
+  collector's host.** OpenTelemetry's default handler printed the full endpoint,
+  which can carry a secret path, and the collector's response body.
+- **`sqlitex.Open` creates the database 0600 through a dangling symlink**, and
+  `SnapshotTo` treats a `file:` name as a plain path; both used to end in a 0644
+  file.
+- **`backup` deletes only the temp names it writes**; an operator's own
+  `….db.gz.tmp` beside the backups is no longer removed.
+- **`oidcauth`: the owner group matches ignoring ASCII case only.** Unicode
+  folds let a group named `adminſ` match `admins`.
+- **`oidcauth.Config` omits the client secret** in `%v`, `%+v`, `%#v` and slog
+  output.
+- **`fiberauth`: signing in again ends the session the browser held**, and one
+  person keeps at most 50 sessions per login, the oldest ending first.
+- **`fiberauth` no longer puts a renewed session cookie on a response marked
+  `Cache-Control: public` or `s-maxage`**, which a shared cache could replay to
+  other users.
+- **`fiberauth`'s request Locals keys are unexported types**, so another
+  package can no longer forge an identity with the same string.
+
+### Changed
+
+- **`fiberx.FieldError.Field` is the path to the field** (`items[1].name`,
+  `owner.name`, `[0].name` in an array body), not the bare leaf name. A
+  top-level field is unchanged.
+- **`fiberx.RateLimiter` panics on a non-positive limit**, which silently meant
+  5 a minute, and a 429 carries Fiber's own `Retry-After` instead of a fixed 60.
+- **`fiberx`: `CheckIfMatch` and `IfMatchVersion` read `If-Match` alike**; a list
+  naming more than one version answers 412 from both.
+- **`fiberx.ETagMatches` and `NotModified` compare weakly**, so a tag from
+  `ETagForVersion` can now produce a 304.
+- **`fiberx.CrossOriginGuard` honours CORS subdomain patterns**
+  (`https://*.example.com`); a preflight that passed was then refused.
+- **`fiberx.CodeForStatus` names 405, 408, 413 and 431** instead of `error`.
+- **`fiberx.HostGuard`'s refusal warning names the header** that carried the
+  name, and resumes hourly instead of stopping for good after 64 names.
+- **`fiberauth`: a session cookie whose lookup fails answers 503**, not
+  anonymous, as a failed token lookup already did. Logout still works.
+- **`oidcauth`: ID-token failures name the check that failed** (issuer,
+  audience, signature, expiry). A key set that cannot be fetched is
+  `ErrDiscoveryFailed`, reason `unreachable`, no longer `ErrTokenInvalid`.
+- **`session.Identity` carries `Issuer`.** A subject is unique only per issuer:
+  key user records on both.
+- **`fiberauth.SessionView` adds `active` and `expiresAt`**, and `owner` is true
+  only for an active session.
+- **`fiberauth`: the daily sweep also deletes expired API tokens** when
+  `Options.Tokens` is set.
+- **`fiberauth.New` logs an error for an invalid `CookiePrefix`** (now
+  sanitised, where Fiber silently dropped every cookie) and for a callback path
+  that differs from the provider's.
+- **`apitoken.NameMaxLen` counts characters**, and `SQLite.CreateToken`
+  enforces it.
+- **`backup`: a zero `Retention` keeps 7 backups, not 1**, so a bad migration
+  noticed the next day still has a copy from before it. Set 1 to keep one.
+- **`backup.New` panics on a `Prefix` with a path separator**, which wrote
+  outside `Dir` where pruning never saw the files.
+- **`backup.Backup` stages its copy in `Dir`**, not the system temp directory
+  (often RAM), and `WriteDaily` sweeps one a killed process left.
+- **`jobs`: `OnError` gets the loop's context and runs inside the panic guard.**
+  It used to get the run's already-expired context, and a panic in it ended
+  the loop.
+- **`httpc.RetryConfig`: `MaxRetries` without `BaseDelay` backs off from 200ms**
+  instead of retrying back to back.
+- **`webpush/delivery`: a payload over 3993 bytes is an error** before anything
+  is sent, instead of `(0, nil)` and a warning per device. A negative
+  `Options.TTL` sends `TTL: 0`.
+- **`tracing`: a returned server error marks the span Error with its status**;
+  the `exception` event is recorded only at 500 and above.
+- **`logx`: `LOG_FORMAT` ignores case and space**, and an unknown value warns
+  and falls back to `auto`.
+- **`capset`: `ByName` and `Of` keep the first of two components with one
+  name**, as `First` does.
+- **`examples/reference`: the Dockerfile takes `VERSION` and `COMMIT` build
+  args**, so the image reports its version instead of `dev`.
+
+### Removed
+
+- **`oidcauth.ErrNotConfigured`**, which nothing returned.
+
+### Fixed
+
+- **`fiberx.HostGuard`: a `Dynamic` read cut short by its deadline keeps the
+  last good set** instead of refusing every saved name until the next read.
+- **`httpc`: a `Retry-After` too large for a duration ends the retries**; it
+  overflowed into an immediate retry.
+- **`notify`: a response body of exactly 64 KiB keeps its connection.**
+- **`sqlitex.InTx` rolls back when `fn` exits through `runtime.Goexit`**
+  (`t.FailNow`, `require`), which used to keep the write lock.
+- **`sqlitex.Migrate` returns an error for a negative `user_version`** instead
+  of panicking.
+- **`jobs.Daily` fires on time after the clock steps forward**; it fired late by
+  the size of the step.
+- **`disk.Usage` on Linux counts in fragment size**, as `df` does.
+- **`cache`: hits on different keys no longer queue on one lock.**
+- **`oidcauth`: `DefaultScopes` is no longer shared**, so changing one config's
+  scopes cannot change the default.
+- **`tracing`, `metrics`: an empty service name or version no longer hides
+  `OTEL_SERVICE_NAME`**, and the startup line names the signal-specific
+  endpoint when both are set.
+- **`tracing` and `metrics` no longer link `logx`'s dependencies.**
+
 ## v0.33.0 — 2026-12-20
 
 ### Security

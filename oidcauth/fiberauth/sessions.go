@@ -52,14 +52,19 @@ func (g *Gate) Whoami() fiber.Handler {
 // The token hash is deliberately absent: nothing about the credential leaves the
 // database, not even in a form only an owner can read.
 type SessionView struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Email      string `json:"email"`
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Email string `json:"email"`
+	// Owner is true only for an active session whose groups make an owner now.
 	Owner      bool   `json:"owner"`
 	UserAgent  string `json:"userAgent"`
 	CreatedAt  string `json:"createdAt"`
 	LastSeenAt string `json:"lastSeenAt"`
+	ExpiresAt  string `json:"expiresAt"`
 	Current    bool   `json:"current"`
+	// Active is false for a session that has expired or was made under another
+	// login. It signs no one in; it is listed so it can be cleared.
+	Active bool `json:"active"`
 }
 
 // listSessions returns the signed-in browsers so they can be reviewed and
@@ -83,17 +88,22 @@ func (g *Gate) listSessions() fiber.Handler {
 			}
 		}
 		provider := g.Provider()
+		now := g.now().UTC()
 		out := make([]SessionView, 0, len(list))
 		for _, s := range list {
-			// The same derivation the guard applies (see resolveSession), so the
-			// list never labels someone an owner whom the guard turns away.
-			owner := provider != nil && provider.IsOwner(s.Groups)
+			// The checks resolveSession applies, so the list never calls a session
+			// active, or its holder an owner, that the guard would turn away.
+			active := provider != nil && g.policy.Live(s, now) &&
+				(s.Issuer == "" || s.Issuer == provider.Issuer())
 			out = append(out, SessionView{
-				ID: s.ID, Name: s.Name, Email: s.Email, Owner: owner,
+				ID: s.ID, Name: s.Name, Email: s.Email,
+				Owner:      active && provider.IsOwner(s.Groups),
 				UserAgent:  s.UserAgent,
 				CreatedAt:  s.CreatedAt.UTC().Format(time.RFC3339),
 				LastSeenAt: s.LastSeenAt.UTC().Format(time.RFC3339),
+				ExpiresAt:  s.ExpiresAt.UTC().Format(time.RFC3339),
 				Current:    s.ID == currentID,
+				Active:     active,
 			})
 		}
 		return c.JSON(out)
@@ -113,7 +123,6 @@ func (g *Gate) revokeSession() fiber.Handler {
 	}
 }
 
-// The expired-session sweep is not exported here. [New] declares it whether the
-// gate is on or off, so a second entry point could only ever start a duplicate
-// sweep over the same store. Use [oidcauth.SweepJob] directly if you are not
-// mounting a Gate.
+// The expired-session sweep has no entry point here but [Gate.Run]: [New]
+// builds it whether the gate is on or off, and a second one could only start a
+// duplicate sweep. Use [oidcauth.SweepJob] directly if you are not mounting a Gate.

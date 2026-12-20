@@ -66,11 +66,40 @@ func TestRetentionKeepsTheNewest(t *testing.T) {
 	}
 }
 
-// A retention of zero or below would delete every backup the moment it was
-// written, which is the one outcome a backup system must never have.
-func TestRetentionIsClampedToAtLeastOne(t *testing.T) {
+func seedDated(t *testing.T, dir string, n int) {
+	t.Helper()
+	for i := 1; i <= n; i++ {
+		name := filepath.Join(dir, fmt.Sprintf("backup-2026-01-%02d.db", i))
+		if err := os.WriteFile(name, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// One copy is overwritten by the first run after a bad migration, before anyone
+// notices; the zero value has to keep enough to go back past it.
+func TestZeroRetentionKeepsAWeek(t *testing.T) {
+	for _, r := range []int{0, -1} {
+		dir := t.TempDir()
+		seedDated(t, dir, 10)
+		s := backup.New(&fakeSnap{}, backup.Options{Dir: dir, Retention: r})
+		if err := s.WriteDaily(t.Context()); err != nil {
+			t.Fatalf("WriteDaily: %v", err)
+		}
+		got, err := s.List(t.Context())
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		if len(got) != 7 {
+			t.Errorf("Retention %d kept %d, want 7", r, len(got))
+		}
+	}
+}
+
+func TestARetentionOfOneKeepsOnlyTodays(t *testing.T) {
 	dir := t.TempDir()
-	s := backup.New(&fakeSnap{}, backup.Options{Dir: dir, Retention: 0})
+	seedDated(t, dir, 3)
+	s := backup.New(&fakeSnap{}, backup.Options{Dir: dir, Retention: 1})
 	if err := s.WriteDaily(t.Context()); err != nil {
 		t.Fatalf("WriteDaily: %v", err)
 	}
@@ -78,8 +107,8 @@ func TestRetentionIsClampedToAtLeastOne(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	if len(got) != 1 {
-		t.Errorf("kept %d, want 1 — retention must clamp, never delete everything", len(got))
+	if len(got) != 1 || got[0].Name != today(backup.DefaultPrefix) {
+		t.Errorf("kept %+v, want only today's", got)
 	}
 }
 
@@ -246,6 +275,47 @@ func TestAnImpossibleTimeFailsAtWiring(t *testing.T) {
 	}
 }
 
+// A separator writes outside Dir, where List and prune never look, so the
+// files would pile up for ever.
+func TestAPrefixWithAPathSeparatorFailsAtWiring(t *testing.T) {
+	for _, prefix := range []string{"../elsewhere/app-", "nightly/app-", "app-/"} {
+		t.Run(prefix, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("New accepted Prefix = %q", prefix)
+				}
+			}()
+			backup.New(&fakeSnap{}, backup.Options{Dir: t.TempDir(), Prefix: prefix})
+		})
+	}
+}
+
+// The download copy is a full database: not in /tmp, which may be RAM, and
+// where a killed process's copy is never swept.
+func TestBackupKeepsItsTempCopyInTheBackupDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "backups")
+	var got string
+	s := backup.New(snapFunc(func(_ context.Context, dst string) error {
+		got = dst
+		return os.WriteFile(dst, []byte("snapshot"), 0o600)
+	}), backup.Options{Dir: dir})
+	var buf writeCounter
+	if err := s.Backup(t.Context(), &buf); err != nil {
+		t.Fatalf("Backup: %v", err)
+	}
+	if filepath.Dir(got) != dir {
+		t.Errorf("snapshot went to %q, want it in %q", got, dir)
+	}
+	if left := names(t, dir); len(left) != 0 {
+		t.Errorf("Backup left %v behind", left)
+	}
+	if runtime.GOOS != "windows" {
+		if m := mode(t, dir); m != 0o700 {
+			t.Errorf("new backup directory is %o, want 700", m)
+		}
+	}
+}
+
 // Off means off: no directory, Run returns immediately instead of scheduling.
 func TestRunIsANoopWhenNoDirIsConfigured(t *testing.T) {
 	svc := backup.New(&fakeSnap{}, backup.Options{})
@@ -360,8 +430,17 @@ func (f snapFunc) SnapshotTo(ctx context.Context, dst string) error { return f(c
 // once the file is older than any run can last.
 func TestALeftoverTempFromACrashIsRemoved(t *testing.T) {
 	dir := t.TempDir()
-	leftovers := []string{"backup-2020-01-01.db.tmp", "backup-2020-01-01.db.ABC123.tmp"}
-	foreign := []string{"notes.tmp", "backup-pre-upgrade.db.tmp"}
+	leftovers := []string{
+		"backup-2020-01-01.db.tmp",
+		"backup-2020-01-01.db.ABCDEFGHIJKLMNOPQRSTUVWX27.tmp",
+		"backup-download.ABCDEFGHIJKLMNOPQRSTUVWX27.tmp",
+	}
+	// An operator's own compress or upload step is not this service's to delete.
+	foreign := []string{
+		"notes.tmp", "backup-pre-upgrade.db.tmp",
+		"backup-2020-01-01.db.gz.tmp", "backup-2020-01-01.db.upload.tmp",
+		"backup-2020-01-01.db.ABC123.tmp", "backup-download.tmp",
+	}
 	old := time.Now().Add(-2 * time.Hour)
 	for _, name := range append(foreign, leftovers...) {
 		p := filepath.Join(dir, name)

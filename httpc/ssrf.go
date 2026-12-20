@@ -35,8 +35,8 @@ type Policy func(ip netip.Addr) bool
 
 // IsPrivateAddr reports whether ip is in one of the address classes an SSRF
 // payload aims at: RFC1918/ULA and site-local space, carrier-grade NAT, Teredo,
-// the benchmarking and IETF-reserved IPv4 blocks, and everything
-// [IsInternalAddr] refuses. A public CDN never resolves to one of these.
+// all of local-use NAT64, the benchmarking and IETF-reserved IPv4 blocks, and
+// everything [IsInternalAddr] refuses. A public CDN never resolves to one of these.
 //
 // This is the strict policy, and the right default. Use it whenever the fetch
 // has no business leaving the public internet.
@@ -48,12 +48,14 @@ func IsPrivateAddr(ip netip.Addr) bool {
 	// A zone names an interface, not a destination, and netip's range checks
 	// never match a zoned address.
 	ip = ip.Unmap().WithZone("")
+	// Before unwrapping: local-use NAT64 is refused whatever it embeds.
+	if inAny(ip, privateRanges) {
+		return true
+	}
 	if v4, ok := embeddedIPv4(ip); ok {
 		return IsPrivateAddr(v4)
 	}
-	return ip.IsPrivate() ||
-		inAny(ip, privateRanges) ||
-		IsInternalAddr(ip)
+	return ip.IsPrivate() || IsInternalAddr(ip)
 }
 
 // IsInternalAddr reports whether ip means "this machine" or "this link" rather
@@ -111,19 +113,21 @@ var privateRanges = []netip.Prefix{
 }
 
 var (
-	nat64Prefix     = netip.MustParsePrefix("64:ff9b::/96")
-	sixToFourPrefix = netip.MustParsePrefix("2002::/16")
+	nat64Prefix         = netip.MustParsePrefix("64:ff9b::/96")
+	localUseNAT64Prefix = netip.MustParsePrefix("64:ff9b:1::/48")
+	sixToFourPrefix     = netip.MustParsePrefix("2002::/16")
 )
 
 // embeddedIPv4 returns the IPv4 destination a NAT64 or 6to4 address stands for.
 // Such an address is judged by that destination: a blanket refusal would break
-// every public fetch from an IPv6-only host behind DNS64.
+// every public fetch from an IPv6-only host behind DNS64. Local-use NAT64 is
+// read as the common /96 layout, the IPv4 in its last 32 bits.
 func embeddedIPv4(ip netip.Addr) (netip.Addr, bool) {
 	b := ip.As16()
 	switch {
 	case !ip.Is6():
 		return netip.Addr{}, false
-	case nat64Prefix.Contains(ip):
+	case nat64Prefix.Contains(ip), localUseNAT64Prefix.Contains(ip):
 		return netip.AddrFrom4([4]byte(b[12:16])), true
 	case sixToFourPrefix.Contains(ip):
 		return netip.AddrFrom4([4]byte(b[2:6])), true
@@ -179,8 +183,14 @@ func GuardedTransport(deny Policy) *http.Transport {
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: time.Second,
+		// Go's default is 10 MiB of headers the caller-chosen host writes, which
+		// net/http may quote into an error.
+		MaxResponseHeaderBytes: maxGuardedHeaderBytes,
 	}
 }
+
+// maxGuardedHeaderBytes bounds the response headers a guarded fetch accepts.
+const maxGuardedHeaderBytes = 64 << 10
 
 // errGuard marks every refusal the guard makes, so the retry layer and
 // [Classify] can tell it from a transient dial failure.

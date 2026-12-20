@@ -34,24 +34,12 @@ func SetVersionETag(c fiber.Ctx, version int) {
 // precondition is opt-in, absence is not a failure) or the supplied validator
 // matches the current version (or is `*`) — and a 412 *fiber.Error otherwise, so a
 // stale editor is told to reload rather than overwrite a change it never saw. Both
-// the weak (`W/"3"`) and strong (`"3"`) forms are accepted, and the header may be
-// a comma-separated list.
+// the weak (`W/"3"`) and strong (`"3"`) forms are accepted. It reads the header
+// as [IfMatchVersion] does, so a list naming more than one version never matches.
 func CheckIfMatch(c fiber.Ctx, currentVersion int) error {
-	header := strings.TrimSpace(c.Get(fiber.HeaderIfMatch))
-	if header == "" {
+	version, conditional := IfMatchVersion(c)
+	if !conditional || version == currentVersion {
 		return nil
-	}
-	want := strconv.Itoa(currentVersion)
-	for cand := range strings.SplitSeq(header, ",") {
-		cand = strings.TrimSpace(cand)
-		if cand == "*" {
-			return nil
-		}
-		cand = strings.TrimPrefix(cand, "W/")
-		cand = strings.Trim(cand, `"`)
-		if cand == want {
-			return nil
-		}
 	}
 	return fiber.NewError(fiber.StatusPreconditionFailed,
 		"the resource was modified since you loaded it; reload and retry")
@@ -59,26 +47,39 @@ func CheckIfMatch(c fiber.Ctx, currentVersion int) error {
 
 // IfMatchVersion parses the If-Match header into the version a conditional write
 // must match, for resources that carry a plain integer version. conditional is
-// false when no usable precondition was sent (the header is absent, or is `*` =
-// match any), so the caller does an unconditional write; true with the parsed
-// version otherwise. An unparseable value yields version -1 (conditional true), so
-// it can never accidentally match a real version — it fails the precondition
-// rather than silently passing it.
+// false when no usable precondition was sent (the header is absent, or names
+// `*` = match any), so the caller does an unconditional write; true with the
+// parsed version otherwise. A malformed value, or a list naming more than one
+// version, yields -1 (conditional true): a store can check one version, and -1
+// fails the precondition rather than silently passing it.
 func IfMatchVersion(c fiber.Ctx) (version int, conditional bool) {
 	header := strings.TrimSpace(c.Get(fiber.HeaderIfMatch))
 	if header == "" {
 		return 0, false
 	}
-	first := strings.TrimSpace(strings.SplitN(header, ",", 2)[0])
-	if first == "*" {
-		return 0, false
+	version = -1
+	for cand := range strings.SplitSeq(header, ",") {
+		cand = strings.TrimSpace(cand)
+		switch v := parseVersionTag(cand); {
+		case cand == "*":
+			return 0, false
+		case cand == "":
+		case v < 0, version >= 0 && v != version:
+			return -1, true
+		default:
+			version = v
+		}
 	}
-	first = strings.Trim(strings.TrimPrefix(first, "W/"), `"`)
-	// Only the canonical form the server issued: Atoi alone would read "007" or
-	// "+7" as version 7, a tag CheckIfMatch refuses.
-	v, err := strconv.Atoi(first)
-	if err != nil || v < 0 || strconv.Itoa(v) != first {
-		return -1, true
+	return version, true
+}
+
+// parseVersionTag reads `W/"3"` or `"3"` as 3, and anything else as -1. Only the
+// canonical form the server issued: Atoi alone would read "007" or "+7" as 7.
+func parseVersionTag(tag string) int {
+	tag = strings.Trim(strings.TrimPrefix(tag, "W/"), `"`)
+	v, err := strconv.Atoi(tag)
+	if err != nil || v < 0 || strconv.Itoa(v) != tag {
+		return -1
 	}
-	return v, true
+	return v
 }

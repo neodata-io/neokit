@@ -161,7 +161,7 @@ func BenchmarkHandRolledScanLoop(b *testing.B) {
 		for rows.Next() {
 			var l link
 			if err := rows.Scan(&l.ID, &l.Name); err != nil {
-				rows.Close()
+				rows.Close() //nolint:sqlclosecheck // closed per iteration; a defer would pile up
 				b.Fatal(err)
 			}
 			out = append(out, l)

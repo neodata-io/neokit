@@ -256,3 +256,15 @@ func TestCheckStatus_TruncatesAnOversizedBodyInsteadOfDroppingIt(t *testing.T) {
 		t.Errorf("Body is %d bytes, want the first %d", len(apiErr.Body), errorBodyLimit)
 	}
 }
+
+func TestRedactCutsAnUpstreamChosenCauseButKeepsItsChain(t *testing.T) {
+	long := fmt.Errorf("failed to parse Location header %q: %w", strings.Repeat("A", 1<<20), http.ErrUseLastResponse)
+	err := Redact(&url.Error{Op: "Get", URL: "https://api.example.com/x", Err: long})
+
+	if n := len(err.Error()); n > 2*maxEchoedText {
+		t.Errorf("redacted error is %d bytes; an upstream-chosen cause must be cut", n)
+	}
+	if !errors.Is(err, http.ErrUseLastResponse) {
+		t.Error("cutting the text must not break errors.Is on the cause")
+	}
+}

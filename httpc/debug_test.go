@@ -94,3 +94,27 @@ func TestDebugRingDoesNotCaptureCredentialsFromATransportError(t *testing.T) {
 		t.Errorf("debug ring Error captured the credential: %q", entries[0].Error)
 	}
 }
+
+// The ring keeps up to its capacity of entries for the life of the process, so
+// an upstream must not choose how large one is: net/http quotes an unparseable
+// Location header into its error twice.
+func TestDebugRingKeepsOnlyTheStartOfAnUpstreamChosenError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "http://%zz/"+strings.Repeat("A", 256<<10))
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer srv.Close()
+	ring := NewDebugRing(4)
+	c := BaseClient{HTTPClient: srv.Client(), Service: "vendor", Debug: ring}
+
+	if err := c.DoJSON(t.Context(), http.MethodGet, srv.URL, nil, nil); err == nil {
+		t.Fatal("want the unparseable Location reported")
+	}
+	entries := ring.Entries()
+	if len(entries) != 1 {
+		t.Fatalf("ring holds %d entries, want 1", len(entries))
+	}
+	if n := len(entries[0].Error); n == 0 || n > 1<<10 {
+		t.Errorf("debug entry error is %d bytes, want a non-empty prefix of at most 1 KiB", n)
+	}
+}

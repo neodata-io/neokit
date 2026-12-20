@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -415,5 +416,37 @@ func BenchmarkWebhookMarshal(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		_ = s.Send(ctx, n)
+	}
+}
+
+// A body of exactly the drain limit is read to its last byte, but net/http
+// reuses the connection only once a Read reports EOF: the limit needs one more.
+func TestAResponseOfExactlyTheDrainLimitLeavesTheConnectionReusable(t *testing.T) {
+	var conns atomic.Int32
+	body := strings.Repeat("x", drainLimit)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		// Flushed in halves, so the reply is chunked: there the EOF only comes
+		// from reading the terminating chunk.
+		_, _ = w.Write([]byte(body[:drainLimit/2]))
+		w.(http.Flusher).Flush()
+		_, _ = w.Write([]byte(body[drainLimit/2:]))
+	}))
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+
+	sender := NewWebhook(srv.URL, "", Options{})
+	for range 3 {
+		if err := sender.Send(t.Context(), Notification{Title: "t"}); err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+	}
+	if n := conns.Load(); n != 1 {
+		t.Errorf("three sends opened %d connections, want 1", n)
 	}
 }

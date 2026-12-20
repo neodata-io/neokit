@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,7 +56,7 @@ func Open(path string, migrate func(*sql.DB) error) (*sql.DB, error) {
 	// SQLITE_BUSY immediately instead of one waiting for the other. Once this
 	// first connection has made the switch, the file itself says WAL, so every
 	// connection the pool opens later just confirms it — no lock, no race.
-	if err := db.Ping(); err != nil {
+	if err := db.Ping(); err != nil { //nolint:noctx // Open takes no context; this is local file I/O
 		db.Close()
 		return nil, fmt.Errorf("open database: %w", err)
 	}
@@ -89,11 +88,11 @@ func Open(path string, migrate func(*sql.DB) error) (*sql.DB, error) {
 
 // createPrivate creates the database file 0600 if it does not exist. SQLite
 // would create it 0644, and gives the WAL and SHM files the database's mode.
+// No O_EXCL: it reports a dangling symlink as existing, and O_CREATE alone
+// leaves an existing file's mode alone. Read-only, so a file this process may
+// not write is still left to SQLite to report.
 func createPrivate(path string) error {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
-	if errors.Is(err, fs.ErrExist) {
-		return nil
-	}
+	f, err := os.OpenFile(path, os.O_RDONLY|os.O_CREATE, 0o600)
 	if err != nil {
 		return err
 	}

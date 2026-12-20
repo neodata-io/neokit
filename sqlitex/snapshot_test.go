@@ -110,3 +110,39 @@ func TestSnapshotToRefusesAnExistingFile(t *testing.T) {
 		t.Errorf("the existing file was changed to %q", got)
 	}
 }
+
+// The source connection reads filenames as URIs, so a relative "file:snap.db"
+// once wrote the data to snap.db at 0644 and left the 0600 file empty.
+func TestSnapshotToTreatsAFileColonNameAsAPlainPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("':' is not allowed in a file name")
+	}
+	dir := t.TempDir()
+	src, err := sqlitex.Open(filepath.Join(dir, "app.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	if _, err := src.Exec("CREATE TABLE items (id INTEGER); INSERT INTO items VALUES (1)"); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	if err := sqlitex.SnapshotTo(t.Context(), src, "file:snap.db"); err != nil {
+		t.Fatalf("SnapshotTo: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "snap.db")); !os.IsNotExist(err) {
+		t.Errorf("snap.db exists (stat err = %v): the name was read as a URI", err)
+	}
+	snap, err := sql.Open("sqlite", filepath.Join(dir, "file:snap.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	var n int
+	if err := snap.QueryRow("SELECT count(*) FROM items").Scan(&n); err != nil || n != 1 {
+		t.Errorf("snapshot holds %d rows (err %v), want 1", n, err)
+	}
+	if got := perm(t, filepath.Join(dir, "file:snap.db")); got != 0o600 {
+		t.Errorf("snapshot is %o, want 600", got)
+	}
+}
