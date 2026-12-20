@@ -33,7 +33,7 @@ const hostPrefix = "__Host-"
 // sessionCookieName returns the name the session cookie goes out under.
 func (g *Gate) sessionCookieName(secure bool) string {
 	if secure {
-		return hostPrefix + g.sessionCookie
+		return g.sessionCookieHost
 	}
 	return g.sessionCookie
 }
@@ -41,7 +41,7 @@ func (g *Gate) sessionCookieName(secure bool) string {
 // stateCookieName returns the name the in-flight handshake cookie goes out under.
 func (g *Gate) stateCookieName(secure bool) string {
 	if secure {
-		return hostPrefix + g.stateCookie
+		return g.stateCookieHost
 	}
 	return g.stateCookie
 }
@@ -57,11 +57,11 @@ func (g *Gate) stateCookieName(secure bool) string {
 // browser: switching the login off flips `secure` to false while a `__Host-`
 // cookie is still on the client.
 func (g *Gate) sessionCookieNames() [2]string {
-	return [2]string{hostPrefix + g.sessionCookie, g.sessionCookie}
+	return [2]string{g.sessionCookieHost, g.sessionCookie}
 }
 
 func (g *Gate) stateCookieNames() [2]string {
-	return [2]string{hostPrefix + g.stateCookie, g.stateCookie}
+	return [2]string{g.stateCookieHost, g.stateCookie}
 }
 
 // setSessionCookie writes the session cookie.

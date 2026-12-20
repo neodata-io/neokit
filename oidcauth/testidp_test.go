@@ -30,6 +30,9 @@ type idp struct {
 	// is genuinely exercised.
 	tokenFail func(w http.ResponseWriter)
 
+	// jwksFail, when set, answers the key-set endpoint instead of serving keys.
+	jwksFail func(w http.ResponseWriter)
+
 	// tokenEndpoint overrides the advertised token_endpoint. Pointing it at a
 	// closed port reaches the case production logs could not distinguish:
 	// discovery succeeded, but the token request never landed.
@@ -88,6 +91,10 @@ func (i *idp) handler(t *testing.T) http.Handler {
 		_ = json.NewEncoder(w).Encode(doc)
 	})
 	mux.HandleFunc("/jwks", func(w http.ResponseWriter, _ *http.Request) {
+		if i.jwksFail != nil {
+			i.jwksFail(w)
+			return
+		}
 		pub := i.key.Public().(*rsa.PublicKey)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]any{{

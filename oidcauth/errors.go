@@ -24,7 +24,7 @@ var (
 	ErrUntrusted = errors.New("oidc: issuer certificate not trusted")
 
 	// ErrDiscoveryFailed: the issuer answered, but not with a usable discovery
-	// document. Its response body is deliberately not attached.
+	// document or signing key set. Its response body is deliberately not attached.
 	ErrDiscoveryFailed = errors.New("oidc: provider discovery failed")
 
 	// ErrClientRejected: the token endpoint rejected the client id or secret —
@@ -46,13 +46,7 @@ var (
 	ErrTokenEndpointUnreachable = errors.New("oidc: token endpoint could not be reached")
 
 	// ErrTokenInvalid: the id_token was absent, failed verification, or carried
-	// the wrong nonce or no subject. Signature, issuer, audience and expiry all
-	// land here — and a container whose clock has drifted is the most common
-	// benign cause, which is why [Provider.Exchange] names it.
+	// the wrong nonce or no subject. The wrapping error names which check failed;
+	// a drifted server clock is the most common benign cause.
 	ErrTokenInvalid = errors.New("oidc: id_token failed verification")
-
-	// ErrNotConfigured: a Provider method was reached with no usable
-	// configuration. Callers normally prevent this by checking [New]'s second
-	// return value.
-	ErrNotConfigured = errors.New("oidc: provider is not configured")
 )

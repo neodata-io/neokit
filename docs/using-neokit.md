@@ -98,6 +98,8 @@ neokit sets these defaults. Your code can still break them.
   never the raw path or a user-supplied value.
 - **Routes that mint credentials, change the login, or hand over a stored
   secret** take `fiberauth.RefuseAPIToken` ahead of their guard.
+- **Key user records on `Identity.Issuer` and `Identity.Subject` together.**
+  A `sub` is unique only per provider, and `Email` can change.
 - **Register routes on `a.API`**, which is already mounted at the version
   prefix. `*fiber.App` is also a `fiber.Router`, so passing it by mistake
   compiles and mounts at the root.

@@ -27,9 +27,9 @@ import (
 // more tokens, and whatever an application adds to that list (changing the
 // login, reading stored credentials, downloading a backup).
 
-// localTokenKey marks a request as authenticated by a token, holding the token's
-// row id. Unexported, so nothing outside this package can set it.
-const localTokenKey = "neokit_api_token_id"
+// tokenKey marks a request as authenticated by a token, holding the token's row
+// id. An unexported type, so nothing outside this package can set it.
+type tokenKey struct{}
 
 // ErrTokenNotAllowed answers a token on a route that wants a browser session.
 var ErrTokenNotAllowed = &fiberx.APIError{
@@ -172,8 +172,8 @@ func (r recognizer) handle(c fiber.Ctx) error {
 	// so changing it applies at once. The groups are the snapshot from when the
 	// token was made.
 	id.Owner = provider.IsOwner(id.Groups)
-	c.Locals(localIdentityKey, &id)
-	c.Locals(localTokenKey, token.ID)
+	c.Locals(identityKey{}, &id)
+	c.Locals(tokenKey{}, token.ID)
 	return c.Next()
 }
 
@@ -205,7 +205,7 @@ func ViaAPIToken(c fiber.Ctx) bool {
 // is what lets a token revoke itself. Never the secret: that does not outlive
 // [Gate.ResolveAPIToken].
 func APITokenID(c fiber.Ctx) (string, bool) {
-	id, ok := c.Locals(localTokenKey).(string)
+	id, ok := c.Locals(tokenKey{}).(string)
 	return id, ok && id != ""
 }
 

@@ -52,6 +52,8 @@ type memStore struct {
 	byHash   map[string]oidcauth.Session
 	touched  map[string]time.Time
 	failNext error
+	// failLookup, when set, answers every SessionByToken.
+	failLookup error
 }
 
 func newMemStore() *memStore {
@@ -73,6 +75,9 @@ func (m *memStore) CreateSession(_ context.Context, s oidcauth.Session, hash str
 func (m *memStore) SessionByToken(_ context.Context, hash string) (oidcauth.Session, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.failLookup != nil {
+		return oidcauth.Session{}, false, m.failLookup
+	}
 	s, ok := m.byHash[hash]
 	return s, ok, nil
 }
@@ -145,8 +150,8 @@ func (s *sweepingStore) DeleteExpiredSessions(context.Context, time.Time) (int64
 	return 0, nil
 }
 
-// New discovers the sweep itself. Handing it back to the caller as Run is how
-// a deployment ends up with a session table nothing ever prunes.
+// New finds the sweep itself, so starting Run is the only step left: a gate
+// that asked the caller to find it would leave a table nothing prunes.
 func TestNewRunsTheSessionSweep(t *testing.T) {
 	a := newTestApp(t)
 	store := &sweepingStore{memStore: newMemStore(), swept: make(chan struct{}, 1)}
