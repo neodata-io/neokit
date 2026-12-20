@@ -11,8 +11,9 @@ import (
 // "VACUUM INTO". It reads under a single transaction, so a copy taken mid-write
 // is never torn, and the output is a clean single file (no WAL/SHM) — unlike a
 // naive copy of a WAL database, which can capture an inconsistent main file.
-// The snapshot *is* a normal SQLite database: restoring it is just dropping it
-// back in place.
+// The snapshot *is* a normal SQLite database. To restore it, stop the service and
+// delete the live database's -wal and -shm files before putting it in place: a
+// -wal left behind is replayed onto the restored file and corrupts it.
 //
 // dst must not exist. It is created 0600 and removed again if the snapshot
 // fails. It is not synced to disk; a caller that needs that does it.

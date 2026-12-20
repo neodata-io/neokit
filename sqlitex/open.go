@@ -68,9 +68,10 @@ func Open(path string, migrate func(*sql.DB) error) (*sql.DB, error) {
 		// read. Pinning to one connection is what makes :memory: usable.
 		db.SetMaxOpenConns(1)
 	} else {
-		// WAL allows one writer plus concurrent readers, so a large pool buys
-		// nothing and costs file handles.
-		db.SetMaxOpenConns(4)
+		// WAL allows one writer, but a writer waiting out busy_timeout for the lock
+		// holds a connection; a small pool lets a few such waiters lock out every
+		// read. 16 keeps reads flowing past that and bounds file handles.
+		db.SetMaxOpenConns(16)
 		db.SetMaxIdleConns(2)
 		db.SetConnMaxIdleTime(5 * time.Minute)
 	}

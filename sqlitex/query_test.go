@@ -195,3 +195,18 @@ func benchDB(b *testing.B) *sql.DB {
 	}
 	return db
 }
+
+// QueryOne stops at the first row: stepping on through the rest costs a scan of
+// the whole result set. A second row SQLite cannot compute proves it is never read.
+func TestQueryOneDoesNotReadPastTheFirstRow(t *testing.T) {
+	db := linksDB(t, 0)
+
+	got, err := sqlitex.QueryOne(t.Context(), db,
+		`SELECT 1, 'first' UNION ALL SELECT abs(-9223372036854775808), 'overflows'`, nil, scanLink)
+	if err != nil {
+		t.Fatalf("QueryOne read past the first row: %v", err)
+	}
+	if got.ID != 1 {
+		t.Errorf("row = %+v, want id 1", got)
+	}
+}

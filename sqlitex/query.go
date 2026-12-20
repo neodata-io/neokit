@@ -3,6 +3,7 @@ package sqlitex
 import (
 	"context"
 	"database/sql"
+	"errors"
 )
 
 // Querier is the read half of *sql.DB, satisfied also by *sql.Tx and *sql.Conn,
@@ -61,29 +62,28 @@ func Query[T any](ctx context.Context, db Querier, q string, args []any, scan fu
 	return out, nil
 }
 
+// errFirstRow ends [QueryOne]'s iteration once it has its row.
+var errFirstRow = errors.New("sqlitex: first row read")
+
 // QueryOne returns the first row scanned through scan, or [sql.ErrNoRows] when
 // the query matches nothing — the same sentinel (*sql.Row).Scan reports, so a
 // caller already branching on it does not change.
 //
-// Rows after the first are ignored; say so in the query with LIMIT 1 when that
-// is what you mean.
+// Rows after the first are not read.
 func QueryOne[T any](ctx context.Context, db Querier, q string, args []any, scan func(*sql.Rows) (T, error)) (T, error) {
 	var (
 		out   T
 		found bool
 	)
 	err := Each(ctx, db, q, args, func(r *sql.Rows) error {
-		if found {
-			return nil
-		}
 		v, err := scan(r)
 		if err != nil {
 			return err
 		}
 		out, found = v, true
-		return nil
+		return errFirstRow
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errFirstRow) {
 		var zero T
 		return zero, err
 	}
