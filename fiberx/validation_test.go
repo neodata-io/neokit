@@ -129,3 +129,37 @@ func TestValidationReportsABoundedNumberOfFields(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &out))
 	assert.Len(t, out.Fields, maxFieldErrors)
 }
+
+type owner struct {
+	Name string `json:"name" validate:"required"`
+}
+
+type order struct {
+	Items []namedItem `json:"items" validate:"dive"`
+	Owner owner       `json:"owner"`
+}
+
+func fieldsOf(t *testing.T, body string, target any) []string {
+	t.Helper()
+	app := fiber.New(fiber.Config{ErrorHandler: NewErrors(nil).Render})
+	app.Post("/", func(c fiber.Ctx) error { return BindAndValidate(c, NewValidator(), target) })
+	req := httptest.NewRequest(fiber.MethodPost, "/", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := app.Test(req)
+	require.NoError(t, err)
+	var out struct{ Fields []FieldError }
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&out))
+	names := make([]string, len(out.Fields))
+	for i, f := range out.Fields {
+		names[i] = f.Field
+	}
+	return names
+}
+
+// A field error names the path to its input, or a client cannot tell which of
+// two "name" fields failed.
+func TestAFieldErrorNamesThePathToTheField(t *testing.T) {
+	assert.Equal(t, []string{"items[1].name", "owner.name"}, fieldsOf(t, `{"items":[{"name":"a"},{}]}`, &order{}))
+	assert.Equal(t, []string{"name"}, fieldsOf(t, `{}`, &namedItem{}))
+	assert.Equal(t, []string{"[1].name"}, fieldsOf(t, `[{"name":"a"},{}]`, &[]namedItem{}))
+}

@@ -121,7 +121,8 @@ one by a host name `ALLOWED_HOSTS` would refuse. A proxy that
 adds no such header cannot be told from a direct scrape, so behind one set the
 token. Set `METRICS_TOKEN` and it requires `Authorization: Bearer …` — the
 same header Prometheus sends from `authorization:` in a scrape config —
-wherever the scrape comes from.
+wherever the scrape comes from. Without it, boot logs a warning unless
+`BIND_ADDR` is loopback.
 
 `/healthz` is mounted for you and answers 200 unconditionally — a liveness probe
 that consulted a dependency would have Kubernetes restart a healthy process
@@ -172,9 +173,11 @@ requests still using it have finished.
 The defaults are chosen for the service written in a hurry, because that is the
 one that ships without them.
 
-- **Response headers** on every answer, errors included: `nosniff`,
-  `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a
-  Content-Security-Policy that lets a browser render nothing.
+- **Response headers** on every answer, errors and the `/healthz` and
+  `/metrics` probes included: `nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer`, and a Content-Security-Policy that lets a
+  browser render nothing. The one exception is the bare 501 Fiber sends for a
+  method it does not know, before any middleware runs.
 - **Writes from another site are refused.** A browser labels each request with
   where it came from; a state-changing one from another origin answers
   `403 cross_origin` unless that origin is in `CORS_ORIGINS`, and so is a

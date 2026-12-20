@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http/httptest"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -209,4 +210,75 @@ func FuzzNormalizeHost(f *testing.F) {
 			assert.NotContains(t, h, string(bad))
 		}
 	})
+}
+
+// The refusal warnings are bounded, but a burst of junk names must not silence
+// them for good: the operator who adds a domain later needs that line.
+func TestTheRefusalWarningsResumeAfterAQuietSpell(t *testing.T) {
+	var logged lockedBuffer
+	var now atomic.Int64
+	g := newHostGuard(HostGuardOptions{Log: slog.New(slog.NewJSONHandler(&logged, nil))},
+		func() time.Time { return time.Unix(now.Load(), 0) })
+	for i := range 200 {
+		g.warnOnce("junk"+strconv.Itoa(i)+".attacker.net", "Host")
+	}
+	g.warnOnce("app.example.dev", "Host")
+	require.NotContains(t, logged.String(), "app.example.dev")
+
+	now.Add(int64(hostWarnWindow / time.Second))
+	g.warnOnce("app.example.dev", "Host")
+	assert.Contains(t, logged.String(), "app.example.dev")
+}
+
+// The warning says which header carried the refused name: behind a proxy the
+// fix for one is not the fix for the other.
+func TestTheRefusalWarningNamesTheHeaderThatCarriedIt(t *testing.T) {
+	for _, tc := range []struct {
+		host      string
+		forwarded []string
+		want      string
+	}{
+		{"evil.attacker.com", nil, `"header":"Host"`},
+		{"10.0.0.5:8080", []string{"evil.attacker.com"}, `"header":"X-Forwarded-Host"`},
+		{"10.0.0.5:8080", []string{"app.example.dev, evil.attacker.com"}, `"header":"X-Forwarded-Host"`},
+		{"evil.attacker.com", []string{"app.example.dev"}, `"header":"Host"`},
+	} {
+		var logged lockedBuffer
+		g := HostGuard(HostGuardOptions{Allowed: []string{"app.example.dev"}, Log: slog.New(slog.NewJSONHandler(&logged, nil))})
+		require.Equal(t, fiber.StatusForbidden, forwardedStatus(t, g, tc.host, tc.forwarded...))
+		assert.Contains(t, logged.String(), tc.want, "Host %s, forwarded %q", tc.host, tc.forwarded)
+	}
+}
+
+// An entry that names no host would never match anything; the deployment that
+// wrote it believes it is served, so it is refused when the guard is built.
+func TestAnAllowedEntryThatIsNoHostIsRefused(t *testing.T) {
+	for _, bad := range []string{"*.example.dev", "app.example.dev/", "https://", "app example.dev", "app..example.dev", ".", "https://*.example.dev"} {
+		assert.Panics(t, func() { HostGuard(HostGuardOptions{Allowed: []string{bad}}) }, bad)
+	}
+	for _, good := range []string{"app.example.dev", ".example.dev", "https://app.example.dev/base", "*", "", " app.example.dev ", "[::1]", "10.0.0.1:8080", "my_host.lan"} {
+		assert.NotPanics(t, func() { HostGuard(HostGuardOptions{Allowed: []string{good}}) }, good)
+	}
+}
+
+// A read of Dynamic that ran out of time is no answer: the names it allowed a
+// moment ago stay allowed.
+func TestAnUnfinishedDynamicReadKeepsTheLastGoodSet(t *testing.T) {
+	var reads atomic.Int32
+	var now atomic.Int64
+	g := newHostGuard(HostGuardOptions{Dynamic: func(ctx context.Context) []string {
+		if reads.Add(1) > 1 {
+			<-ctx.Done()
+			return nil
+		}
+		return []string{"https://app.example.dev"}
+	}}, func() time.Time { return time.Unix(now.Load(), 0) })
+	g.readTimeout = 20 * time.Millisecond
+	ctx := context.Background()
+	require.True(t, g.allowed(ctx, "app.example.dev"))
+
+	now.Add(int64(hostCacheTTL / time.Second))
+	assert.True(t, g.allowed(ctx, "app.example.dev"), "the read that timed out")
+	assert.True(t, g.allowed(ctx, "app.example.dev"), "the request after it")
+	assert.Equal(t, int32(2), reads.Load(), "a timed-out read backs off like a finished one")
 }

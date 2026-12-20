@@ -167,6 +167,24 @@ func TestNilStepIsIgnored(t *testing.T) {
 	}
 }
 
+type nilStore struct{}
+
+func (*nilStore) Close() error { return nil }
+
+// A store that failed to build is a nil pointer inside a non-nil interface;
+// its step would panic at shutdown, so it is not registered.
+func TestPushCloserIgnoresANilPointer(t *testing.T) {
+	var store *nilStore
+	s := &Stack{Log: quiet()}
+	s.PushCloser("store", store)
+	if s.Len() != 0 {
+		t.Errorf("Len = %d, want 0", s.Len())
+	}
+	if Closer(store) != nil {
+		t.Error("Closer of a nil pointer must be nil so Push ignores it")
+	}
+}
+
 // Names reports push order so a caller can assert the *real* teardown order
 // instead of restating one — push order is a correctness property, and a step
 // pushed in the wrong place closes a resource while something still depends on it.

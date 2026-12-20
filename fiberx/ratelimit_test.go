@@ -1,10 +1,15 @@
 package fiberx
 
 import (
+	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // Behind a proxy the app has been told to trust, devices sharing the proxy's
@@ -116,4 +121,31 @@ func TestRateLimiterByPeerIgnoresAForgedForwardedFor(t *testing.T) {
 	if got := get("10.0.0.3"); got != fiber.StatusTooManyRequests {
 		t.Errorf("third request (rotating X-Forwarded-For) = %d, want 429 — the limit is keyed on the peer, not the header", got)
 	}
+}
+
+// RATE_LIMIT=0 read as "off" must not throttle every client to Fiber's default.
+func TestANonPositiveRateLimitIsRefusedAtConstruction(t *testing.T) {
+	assert.Panics(t, func() { RateLimiter(0) })
+	assert.Panics(t, func() { RateLimiter(-1) })
+}
+
+// Fiber computes how long until the window resets; a constant 60 overstated it.
+func TestARefusalCarriesTheTimeLeftInTheWindow(t *testing.T) {
+	t.Parallel()
+	app := fiber.New()
+	app.Get("/x", RateLimiter(1), func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) })
+	get := func() *http.Response {
+		resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/x", nil))
+		require.NoError(t, err)
+		return resp
+	}
+	require.Equal(t, fiber.StatusOK, get().StatusCode)
+	time.Sleep(2100 * time.Millisecond) // Fiber's clock ticks once a second
+
+	resp := get()
+	require.Equal(t, fiber.StatusTooManyRequests, resp.StatusCode)
+	left, err := strconv.Atoi(resp.Header.Get("Retry-After"))
+	require.NoError(t, err)
+	assert.Less(t, left, 60)
+	assert.Positive(t, left)
 }

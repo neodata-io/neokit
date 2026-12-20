@@ -48,9 +48,10 @@ func etag(sum [sha256.Size]byte) string {
 }
 
 // ETagMatches reports whether an If-None-Match header covers etag. The header is
-// a comma-separated list, its entries may carry the weak-validator prefix, and
-// `*` matches whatever the server has.
+// a comma-separated list and `*` matches whatever the server has. The comparison
+// is weak, as If-None-Match requires: `W/"3"` and `"3"` match each other.
 func ETagMatches(header, etag string) bool {
+	etag = strings.TrimPrefix(etag, "W/")
 	for candidate := range strings.SplitSeq(header, ",") {
 		candidate = strings.TrimSpace(candidate)
 		if candidate == "" {

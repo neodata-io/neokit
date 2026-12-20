@@ -24,15 +24,17 @@ func FuzzIfMatchVersion(f *testing.F) {
 		seen := c.Get(fiber.HeaderIfMatch)
 
 		version, conditional := IfMatchVersion(c)
-		if !conditional {
-			if version != 0 {
-				t.Fatalf("IfMatchVersion(%q) = (%d, false), want version 0 when unconditional", seen, version)
-			}
-			return
+		if !conditional && version != 0 {
+			t.Fatalf("IfMatchVersion(%q) = (%d, false), want version 0 when unconditional", seen, version)
 		}
-		// A real version must be one CheckIfMatch also accepts for that header.
-		if version >= 0 && CheckIfMatch(c, version) != nil {
-			t.Fatalf("IfMatchVersion(%q) = %d, but CheckIfMatch refuses %s", seen, version, strconv.Itoa(version))
+		// The two helpers agree on every version: a store writing on one and a
+		// handler checking with the other never disagree.
+		for _, current := range []int{0, 1, 3, max(version, 0), version + 1} {
+			want := !conditional || version == current
+			if got := CheckIfMatch(c, current) == nil; got != want {
+				t.Fatalf("If-Match %q at version %s: CheckIfMatch passes = %v, IfMatchVersion = (%d, %v)",
+					seen, strconv.Itoa(current), got, version, conditional)
+			}
 		}
 	})
 }

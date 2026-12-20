@@ -1,6 +1,7 @@
 package fiberx
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -52,7 +53,8 @@ type SecurityHeaders struct {
 	// already decided. It is only ever sent on a request that arrived over HTTPS —
 	// a browser ignores it on plain HTTP, and behind a proxy "arrived over HTTPS"
 	// is only knowable when that proxy is trusted (see TRUSTED_PROXIES in
-	// [github.com/neodata-io/neokit/config.Base]).
+	// [github.com/neodata-io/neokit/config.Base]). A value under a second panics in
+	// Middleware.
 	HSTS time.Duration
 }
 
@@ -86,6 +88,11 @@ func (h SecurityHeaders) Middleware() fiber.Handler {
 		}
 	}
 
+	// Under a second rounds to max-age=0, which orders a browser to forget HSTS:
+	// most likely seconds written without a unit.
+	if h.HSTS > 0 && h.HSTS < time.Second {
+		panic(fmt.Sprintf("fiberx: SecurityHeaders.HSTS is %v, under a second; it is a time.Duration (365 * 24 * time.Hour for a year)", h.HSTS))
+	}
 	hsts := ""
 	if h.HSTS > 0 {
 		hsts = "max-age=" + strconv.FormatInt(int64(h.HSTS/time.Second), 10)
@@ -135,23 +142,37 @@ var ErrCrossOrigin = &APIError{
 // no login at all, open on a private network, is reachable by any page its
 // users visit, with nothing but this check in the way.
 //
-// trusted is a list of origins as a browser sends them, "https://app.example.com".
+// trusted is a list of origins as a browser sends them, "https://app.example.com",
+// or a subdomain pattern as CORS takes it, "https://*.example.com", which
+// matches every name under example.com but not example.com itself.
 // Pass the origins CORS allows: one that may read the API across origins is one
 // that is meant to write to it. A "*" entry is ignored rather than honoured —
 // letting any site read public data is a common wish, letting any site write
 // with a visitor's cookies is not what anyone meant by it.
 func CrossOriginGuard(trusted []string) fiber.Handler {
 	allow := make(map[string]struct{}, len(trusted))
+	var under []subdomainPattern
 	for _, o := range trusted {
 		o = strings.TrimRight(strings.TrimSpace(o), "/")
 		if o == "" || o == "*" {
 			continue
 		}
+		if scheme, domain, ok := strings.Cut(o, "://*."); ok {
+			under = append(under, subdomainPattern{scheme: strings.ToLower(scheme) + "://", domain: "." + strings.ToLower(domain)})
+			continue
+		}
 		allow[o] = struct{}{}
 	}
 	isTrusted := func(origin string) bool {
-		_, ok := allow[origin]
-		return ok
+		if _, ok := allow[origin]; ok {
+			return true
+		}
+		for _, p := range under {
+			if p.matches(origin) {
+				return true
+			}
+		}
+		return false
 	}
 
 	return func(c fiber.Ctx) error {
@@ -190,4 +211,27 @@ func CrossOriginGuard(trusted []string) fiber.Handler {
 		}
 		return ErrCrossOrigin
 	}
+}
+
+// subdomainPattern is "https://*.example.com" split into "https://" and
+// ".example.com".
+type subdomainPattern struct{ scheme, domain string }
+
+// matches reports whether origin is a name under the pattern's domain, by the
+// rule Fiber's CORS applies: one or more whole labels, nothing else.
+func (p subdomainPattern) matches(origin string) bool {
+	rest, ok := strings.CutPrefix(origin, p.scheme)
+	if !ok {
+		return false
+	}
+	sub, ok := strings.CutSuffix(rest, p.domain)
+	if !ok || sub == "" || strings.HasPrefix(sub, ".") || strings.HasSuffix(sub, ".") || strings.Contains(sub, "..") {
+		return false
+	}
+	for _, r := range sub {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' && r != '.' {
+			return false
+		}
+	}
+	return true
 }

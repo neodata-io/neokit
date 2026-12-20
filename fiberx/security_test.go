@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/stretchr/testify/assert"
 	"github.com/valyala/fasthttp"
 )
 
@@ -298,4 +299,43 @@ func BenchmarkCrossOriginGuard_Write(b *testing.B) {
 	benchHandler(b, app, http.MethodPost, map[string]string{
 		"Sec-Fetch-Site": "cross-site", "Origin": "https://app.example.com",
 	})
+}
+
+// 31536000 typed without its unit is 31 ms, which would go out as max-age=0: an
+// order to forget HSTS. It is refused when the middleware is built.
+func TestASubSecondHSTSIsRefusedAtConstruction(t *testing.T) {
+	h := DefaultSecurityHeaders()
+	h.HSTS = 31536000
+	assert.Panics(t, func() { h.Middleware() })
+	h.HSTS = time.Second
+	assert.NotPanics(t, func() { h.Middleware() })
+}
+
+// CORS honours a subdomain pattern, so the guard does too: a preflight that
+// passed must not be followed by a refused write.
+func TestATrustedSubdomainPatternAdmitsItsSubdomains(t *testing.T) {
+	app := guardApp("https://*.example.com")
+	for origin, want := range map[string]int{
+		"https://app.example.com":           http.StatusOK,
+		"https://a.b.example.com":           http.StatusOK,
+		"https://example.com":               http.StatusForbidden,
+		"https://evilexample.com":           http.StatusForbidden,
+		"http://app.example.com":            http.StatusForbidden,
+		"https://app.example.com.evil.net":  http.StatusForbidden,
+		"https://app.example.com:8443":      http.StatusForbidden,
+		"https://.example.com":              http.StatusForbidden,
+		"https://app..example.com":          http.StatusForbidden,
+		"https://app.example.com/":          http.StatusForbidden,
+		"https://user@app.example.com":      http.StatusForbidden,
+		"https://app.example.com?x=1":       http.StatusForbidden,
+		"https://app.example.com#fragment":  http.StatusForbidden,
+		"https://app.example.com:8443x":     http.StatusForbidden,
+		"https://xn--app.example.com":       http.StatusOK,
+		"https://app.EXAMPLE.com":           http.StatusForbidden, // browsers send origins lowercased
+		"https://*.example.com":             http.StatusForbidden,
+		"https://app.example.com\\.evil.io": http.StatusForbidden,
+	} {
+		resp := run(t, app, guardRequest(http.MethodPost, map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": origin}))
+		assert.Equal(t, want, resp.StatusCode, origin)
+	}
 }
